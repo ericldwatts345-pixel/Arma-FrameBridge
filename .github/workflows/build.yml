@@ -1,0 +1,111 @@
+# Builds dinput8.dll and helper\helper64.exe from this repository on GitHub's own machine, so nobody has to trust a
+# build made on the author's PC, and checks them: the builds are reproducible, so each SHA-256 must equal the one in
+# dinput8.dll.sha256 / helper64.exe.sha256 (the files in the released package). A mismatch fails the run.
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  release:
+    types: [published]
+
+permissions:
+  contents: write      # attach the DLL to a release
+  id-token: write      # signed build provenance (attestation)
+  attestations: write
+  artifact-metadata: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download the compiler (llvm-mingw 20261006)
+        shell: pwsh
+        run: |
+          # pinned version and checksum, so the build always uses exactly this compiler
+          $url = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/llvm-mingw-20261006-ucrt-x86_64.zip'
+          $sha = '317492c456aa27ee607a5919f1d2d38dcdc1112516a24d0bf4b00d078f52d17a'
+          Invoke-WebRequest $url -OutFile llvm.zip
+          $got = (Get-FileHash llvm.zip -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $sha) { throw "llvm.zip: checksum $got does not match $sha" }
+          Expand-Archive llvm.zip "$env:RUNNER_TEMP\llvm"
+          Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\llvm\llvm-mingw-20261006-ucrt-x86_64\bin"
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - name: Download NVIDIA's Streamline SDK 2.14.16 and the AMD FSR SDK 2.4.0 headers (for the helper)
+        shell: pwsh
+        run: |
+          # pinned by SHA-256: the Streamline zip here, each FSR header in helper\fsr_sdk_headers.sha256
+          $sl = "$env:RUNNER_TEMP\sl.zip"
+          Invoke-WebRequest 'https://github.com/NVIDIA-RTX/Streamline/releases/download/v2.14.16/streamline-sdk-v2.14.16.zip' -OutFile $sl
+          $got = (Get-FileHash $sl -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne '32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b') { throw "sl.zip: checksum $got" }
+          New-Item -ItemType Directory "$env:RUNNER_TEMP\sl" | Out-Null
+          tar -xf $sl -C "$env:RUNNER_TEMP\sl" include
+          "STREAMLINE=$env:RUNNER_TEMP\sl" >> $env:GITHUB_ENV
+          $base = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX'
+          $ffx = "$env:RUNNER_TEMP\ffx"
+          foreach ($line in Get-Content helper\fsr_sdk_headers.sha256) {
+            if (-not $line.Trim()) { continue }
+            $sha, $path = $line.Trim() -split '\s+', 2
+            $out = Join-Path $ffx $path
+            New-Item -ItemType Directory -Force (Split-Path $out) | Out-Null
+            Invoke-WebRequest "$base/$path" -OutFile $out
+            $got = (Get-FileHash $out -Algorithm SHA256).Hash.ToLower()
+            if ($got -ne $sha) { throw "${path}: checksum $got does not match $sha" }
+          }
+          "FFX=$ffx" >> $env:GITHUB_ENV
+
+      - name: Build the helper
+        shell: cmd
+        run: helper\build_helper.bat
+
+      - name: SHA-256 of the helper and check against the released one
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash helper\build\helper64.exe -Algorithm SHA256).Hash.ToLower()
+          $want = (Get-Content helper64.exe.sha256 -Raw).Trim().Split()[0].ToLower()
+          $ok = $h -eq $want
+          "### helper64.exe`nSHA-256: ``$h```n`nExpected: ``$want`` - " + ($(if ($ok) { 'matches the released helper' } else { '**DOES NOT MATCH**' })) |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if (-not $ok) { throw "the build does not reproduce the released helper" }
+
+      - name: SHA-256 and check against the released DLL
+        shell: pwsh
+        run: |
+          $h = (Get-FileHash build\dinput8.dll -Algorithm SHA256).Hash.ToLower()
+          $want = (Get-Content dinput8.dll.sha256 -Raw).Trim().Split()[0].ToLower()
+          "SHA-256 of dinput8.dll: $h"
+          "expected (dinput8.dll.sha256): $want"
+          $ok = $h -eq $want
+          "### dinput8.dll`nSHA-256: ``$h```n`nExpected: ``$want`` - " + ($(if ($ok) { 'matches the released DLL' } else { '**DOES NOT MATCH**' })) |
+            Out-File $env:GITHUB_STEP_SUMMARY -Append
+          if (-not $ok) { throw "the build does not reproduce the released DLL" }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dinput8
+          path: |
+            build/dinput8.dll
+            helper/build/helper64.exe
+
+      - name: Attest build provenance
+        if: github.event_name != 'pull_request'
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            build/dinput8.dll
+            helper/build/helper64.exe
+
+      - name: Attach to the release
+        if: github.event_name == 'release'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" build\dinput8.dll helper\build\helper64.exe --clobber
