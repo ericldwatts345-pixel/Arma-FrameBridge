@@ -1,0 +1,9 @@
+build/
+
+# Local build outputs and diagnostics
+helper/build/
+World*-*/
+arma3dlss.log
+*.zip
+*.exe
+*.dll

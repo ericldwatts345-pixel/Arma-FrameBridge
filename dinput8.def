@@ -1,0 +1,7 @@
+LIBRARY dinput8
+EXPORTS
+DirectInput8Create=stub_DirectInput8Create
+DllCanUnloadNow=stub_DllCanUnloadNow PRIVATE
+DllGetClassObject=stub_DllGetClassObject PRIVATE
+DllRegisterServer=stub_DllRegisterServer PRIVATE
+DllUnregisterServer=stub_DllUnregisterServer PRIVATE
