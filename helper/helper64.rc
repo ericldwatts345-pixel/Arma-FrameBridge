@@ -1,0 +1,34 @@
+// helper64.exe's version resource: who made it and what it is, as Windows shows it under Properties > Details. Arma 3's
+// helper ships in the same release as dinput8.dll (the mod's own version, version.h); a helper without a version
+// resource was flagged by Defender's cloud ML (Attila add-on 9).
+#include <winver.h>
+#include "version.h"   // found by -I: ../src (proof/build.sh) or the repository root (helper/build_helper.bat)
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION     MOD_VERSION_RC
+PRODUCTVERSION  MOD_VERSION_RC
+FILEFLAGSMASK   VS_FFI_FILEFLAGSMASK
+FILEFLAGS       0
+FILEOS          VOS_NT_WINDOWS32
+FILETYPE        VFT_APP
+FILESUBTYPE     VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName",      "JGdaCaesar"
+            VALUE "FileDescription",  "Upscaling and Framegen for Arma 3 helper: runs NVIDIA DLSS / AMD FSR for the mod"
+            VALUE "FileVersion",      MOD_VERSION_STR
+            VALUE "InternalName",     "helper64"
+            VALUE "LegalCopyright",   "JGdaCaesar. Source: github.com/JSa25/Arma3UpscalingFramegen"
+            VALUE "OriginalFilename", "helper64.exe"
+            VALUE "ProductName",      "Upscaling and Framegen for Arma 3"
+            VALUE "ProductVersion",   MOD_VERSION_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 0x04B0
+    END
+END
