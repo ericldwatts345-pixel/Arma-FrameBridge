@@ -1,14 +1,14 @@
-# Arma3-DLSS
+# Arma FrameBridge
 
 NVIDIA DLSS / DLAA, AMD FidelityFX Super Resolution (FSR), and frame generation for Arma 3 on Windows x64.
 
-**Current source: World 24** · Internal version 1.0.1 beta · Bridge protocol 4
+**Public release v1.0** · Internal version 1.0.1 beta · Bridge protocol 4
 
-World 24 is a substantial rework of the renderer bridge, motion reconstruction, presentation lifecycle, diagnostics, and packaging. It builds on JGdaCaesar’s original Arma 3 upscaling and frame generation mod.
+Arma FrameBridge is a substantial rework of the renderer bridge, motion reconstruction, presentation lifecycle, diagnostics, and packaging. It builds on JGdaCaesar’s original Arma 3 upscaling and frame generation mod.
 
 ## Download status
 
-Download **Arma3-World-24-Full.zip** from [v1.0 (World 24)](../../releases/tag/v1.0). The release includes the complete verified Windows x64 installation package and its checksum.
+Download **Arma-FrameBridge-v1.0.zip** from [v1.0](../../releases/tag/v1.0). The release includes the complete verified Windows x64 installation package and its checksum.
 
 Do not mix DLLs, helpers, or runtime folders from different builds. GitHub’s automatic source archives are not installable game packages.
 
@@ -22,7 +22,7 @@ Do not mix DLLs, helpers, or runtime folders from different builds. GitHub’s a
 
 The game remains Direct3D 11. A proxy captures real rendered frames, depth, and motion information, then hands the reconstructed inputs to a separate Direct3D 12 helper for vendor processing and presentation. Generated frames improve perceived motion smoothness; they do not increase Arma’s simulation rate.
 
-## What changed in World 24
+## Key improvements
 
 | Area | Improvement |
 | --- | --- |
@@ -33,16 +33,16 @@ The game remains Direct3D 11. A proxy captures real rendered frames, depth, and 
 | Packaging | Verified matching binaries, reversible installation, rollback and removal; in-game Workshop updater removed. |
 | Diagnostics | Optional bounded capture history, producer-indexed benchmarks, and clearer recording completion status. |
 
-World 24 implements changes addressing 84 reviewed reliability, performance and maintenance findings. See the [full review matrix](docs/world24-review.md) for the implementation evidence and remaining validation limits.
+The current release implements changes addressing 84 reviewed reliability, performance and maintenance findings. See the [full review matrix](docs/review.md) for the implementation evidence and remaining validation limits.
 
 ## Installation
 
-After downloading the matching World 24 full package:
+After downloading the matching full package:
 
 1. Close Arma 3. Extract the package **outside** the game directory.
 2. Run `Verify.cmd`, then `Install.cmd`. Existing settings and recognized backups are preserved.
 3. Launch 64-bit Arma 3 with BattlEye disabled. Use local single-player or the editor; do not use this build on protected servers.
-4. Set Sampling to 100%, FSAA and PPAA off. Press **F11** and check `arma3dlss.log` for World 24.
+4. Set Sampling to 100%, FSAA and PPAA off. Press **F11** and check `arma3dlss.log` for successful initialization.
 5. For a baseline, start with native AA, World motion, 2× frame generation and sharpening off; check the effective backend in F11.
 
 For alternate Steam paths, manual installation, rollback, and removal, follow the [complete installation guide](package/README.txt). The package manager replaces the old updater and installation method.
@@ -51,7 +51,7 @@ For alternate Steam paths, manual installation, rollback, and removal, follow th
 
 The documented test machine was a GeForce RTX 5070 (12 GB) on Windows, using Arma 3 2.22. Both DLSS and FSR were exercised in synthetic helper tests. Availability depends on GPU, driver, operating system and SDK capability checks; compatibility with other GPU families or game versions is not yet established by those tests.
 
-The repository owner subsequently played World 24 for several hours and reported largely unchanged or improved gameplay quality relative to the preceding development build, including particularly clean helicopter presentation with FSR and frame generation enabled. This is qualitative feedback, not a controlled comparison or measured performance result.
+The repository owner subsequently played this build for several hours and reported largely unchanged or improved gameplay quality relative to the preceding development build, including particularly clean helicopter presentation with FSR and frame generation enabled. This is qualitative feedback, not a controlled comparison or measured performance result.
 
 Automatic Sampling adjustment is restricted to a validated engine layout. Use Arma’s manual video settings when F11 reports that automatic adjustment is unavailable.
 
@@ -60,12 +60,12 @@ Automatic Sampling adjustment is restricted to a validated engine layout. Use Ar
 | Document | Purpose |
 | --- | --- |
 | [Installation and recovery](package/README.txt) | Install, upgrade, rollback, remove, and capture. |
-| [Changelog](CHANGELOG.md) | World 24 changes and upstream lineage. |
+| [Changelog](CHANGELOG.md) | Release changes and upstream lineage. |
 | [Testing and compatibility](docs/testing.md) | Test evidence, limits and reproducible in-game checks. |
-| [84-finding review](docs/world24-review.md) | Detailed implementation and validation status. |
+| [84-finding review](docs/review.md) | Detailed implementation and validation status. |
 | [Building from source](docs/BUILD.md) | Compiler, SDKs, tests and packaging. |
 | [Benchmark reference](docs/benchmark.md) | Interpret producer, GPU and display measurements. |
-| [Historical development notes](docs/DEVELOPMENT-HISTORY.md) | Older World builds, retained for reference only. |
+| [Historical development notes](docs/DEVELOPMENT-HISTORY.md) | Older development builds, retained for reference only. |
 
 ## Credits and license
 
@@ -73,4 +73,4 @@ Original foundation and copyright: **JGdaCaesar** — [Arma3UpscalingFramegen](h
 
 The original [license](LICENSE) remains in force. The source is available for inspection and personal builds; it is not open source. This repository does not grant downstream redistribution rights. Vendor components retain their respective licenses. Arma 3 belongs to Bohemia Interactive. This is an unofficial mod.
 
-**World series project direction, modifications, testing and maintenance:** Eric Watts (2026).
+**Project direction, modifications, testing and maintenance:** Eric Watts (2026).
