@@ -1,5 +1,5 @@
-Arma 3 upscaling and frame generation
-World 24 | Public release v1.0 | Internal 1.0.1 beta | Personal use only
+Arma FrameBridge
+ Public release v1.0 | Internal 1.0.1 beta | Personal use only
 
 Install and upgrade
 
@@ -22,7 +22,7 @@ Install and upgrade
    the editor. Keep BattlEye off throughout. The proxy checks at startup
    only. Do not use this build on protected servers.
 4. Start with Sampling 100%, FSAA and PPAA off. Check arma3dlss.log for
-   World 24 and use F11 to check the effective settings. If automatic
+   successful initialization and use F11 to check the effective settings. If automatic
    Sampling is unavailable use Arma's own video settings. Sampling below
    100% requires upscaling. Sampling above 100% disables reconstruction.
 
@@ -46,7 +46,7 @@ consumes memory. Switch it off for normal performance measurements.
 
 Look in World24-* in the game folder for capture-status.txt. Only
 state=complete confirms the files were written. The limit is 12 history
-bursts per run, 12 GiB of World 24 captures across runs and a 2 GiB free
+bursts per run, 12 GiB of diagnostic captures across runs and a 2 GiB free
 space reserve. Move old captures elsewhere if necessary. These files can
 contain game imagery or chat. Review before sharing. They show real frame
 data and inputs to frame generation. To check an interpolated image, pair
@@ -58,7 +58,7 @@ run are available. Check the capture status before relying on the files.
 
 Removal and recovery
 
-Close the game. Run Uninstall.cmd to move this World 24 pair and the
+Close the game. Run Uninstall.cmd to move this installed pair and the
 whole runtime folder into WorldBackups. Run Rollback.cmd to undo the
 most recent completed transaction, including an uninstall. After an
 interruption, Rollback first repairs the pending transaction. Keep Arma
