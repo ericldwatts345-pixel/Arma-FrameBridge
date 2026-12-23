@@ -8,10 +8,9 @@ World 24 is a substantial rework of the renderer bridge, motion reconstruction, 
 
 ## Download status
 
-- **World 24:** source code is available on the main branch. A matching ready-to-install binary package has not yet been attached to a GitHub release.
-- **World 23:** the existing [v1.0 release](../../releases/tag/v1.0) is the older playable package, not World 24.
+Download **Arma3-World-24-Full.zip** from [v1.0 (World 24)](../../releases/tag/v1.0). The release includes the complete verified Windows x64 installation package and its checksum.
 
-Do not mix World 23 and World 24 DLLs, helpers, or runtime folders. GitHub’s automatic source archives are not installable game packages.
+Do not mix DLLs, helpers, or runtime folders from different builds. GitHub’s automatic source archives are not installable game packages.
 
 ## Features
 
@@ -38,7 +37,7 @@ World 24 implements changes addressing 84 reviewed reliability, performance and 
 
 ## Installation
 
-If you already have the matching World 24 full package:
+After downloading the matching World 24 full package:
 
 1. Close Arma 3. Extract the package **outside** the game directory.
 2. Run `Verify.cmd`, then `Install.cmd`. Existing settings and recognized backups are preserved.
@@ -52,7 +51,7 @@ For alternate Steam paths, manual installation, rollback, and removal, follow th
 
 The documented test machine was a GeForce RTX 5070 (12 GB) on Windows, using Arma 3 2.22. Both DLSS and FSR were exercised in synthetic helper tests. Availability depends on GPU, driver, operating system and SDK capability checks; compatibility with other GPU families or game versions is not yet established by those tests.
 
-The repository owner subsequently played World 24 for several hours and reported largely unchanged or improved gameplay quality relative to World 23, including particularly clean helicopter presentation with FSR and frame generation enabled. This is qualitative feedback, not a controlled comparison or measured performance result.
+The repository owner subsequently played World 24 for several hours and reported largely unchanged or improved gameplay quality relative to the preceding development build, including particularly clean helicopter presentation with FSR and frame generation enabled. This is qualitative feedback, not a controlled comparison or measured performance result.
 
 Automatic Sampling adjustment is restricted to a validated engine layout. Use Arma’s manual video settings when F11 reports that automatic adjustment is unavailable.
 
