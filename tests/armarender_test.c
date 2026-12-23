@@ -3,6 +3,7 @@
 // changed method or slot; ar_set calls the method with the asked size, only when the engine's actual size is the one the
 // bridge sees, and puts the requested size (what Arma3.cfg saves) back afterwards.
 // usage: armarender_test.exe
+#define FGB_TEST_LAYOUT
 #include "../armarender.c"
 #include <stdio.h>
 #include <stdarg.h>
@@ -35,6 +36,12 @@ int main(void) {
     unsigned size = AR_GLOBAL + 0x1000;
     unsigned char *img = VirtualAlloc(NULL, size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     CHECK(img, "image");
+    IMAGE_DOS_HEADER *dos=(void*)img;
+    dos->e_magic=IMAGE_DOS_SIGNATURE;dos->e_lfanew=256;
+    IMAGE_NT_HEADERS64 *nt=(void*)(img+256);
+    nt->Signature=IMAGE_NT_SIGNATURE;
+    nt->FileHeader.Machine=IMAGE_FILE_MACHINE_AMD64;
+    nt->FileHeader.TimeDateStamp=0x6B23F301;
     memcpy(img + AR_FN, ar_head, sizeof ar_head);
     *(void **)(img + AR_SLOT) = img + AR_FN;
     static unsigned char engine[0x1100];
@@ -43,6 +50,9 @@ int main(void) {
     ((UINT *)(engine + AR_CUR))[0] = 2560; ((UINT *)(engine + AR_CUR))[1] = 1440;
     *(void **)(img + AR_GLOBAL) = engine;
 
+    CHECK(!ar_init(img,size,tlog) && logged==1,"unvalidated game build accepted");
+    logged=0;
+    nt->FileHeader.TimeDateStamp=0x6ABB7A6F;
     // ar_init: a changed method or slot is refused
     img[AR_FN + 5] ^= 1;
     CHECK(!ar_init(img, size, tlog) && logged == 1, "changed method accepted");
@@ -68,6 +78,8 @@ int main(void) {
     // no engine yet
     *(void **)(img + AR_GLOBAL) = NULL;
     CHECK(!ar_set(1920, 1080, 3840, 2160) && calls == 1, "called without an engine");
+    *(void **)engine=img+AR_SLOT-0x7B8;
+    *(void **)(img+AR_GLOBAL)=engine;
     // the set-settings hook on a hand-made function with Arma's first 16 bytes; its body applies the request like Arma:
     // engine +0xFF4 / +0xFF8 (actual) and +0xFEC / +0xFF0 (stored request) = settings +0x14 / +0x18
     static const unsigned char body[] = {
@@ -97,13 +109,16 @@ int main(void) {
     CHECK(cur[0] == 2560 && cur[1] == 1440, "Arma applied %ux%u, not the panel's 2560x1440", cur[0], cur[1]);
     CHECK(req[0] == 3840 && req[1] == 2160, "the stored request is %ux%u, not the caller's 3840x2160 (Arma3.cfg)", req[0], req[1]);
     CHECK(ar_settings_overrides() == 1 && ((UINT *)(settings + 0x14))[0] == 3840, "override count / the caller's struct changed");
+    req[0]=1920;req[1]=1080;
+    ((settings_fn)(void*)fn)(engine,engine+AR_REQ-0x14);
+    CHECK(ar_settings_overrides()==2 && req[0]==1920 && req[1]==1080 && cur[0]==2560 && cur[1]==1440,"aliased Sampling pair was not restored");
     ((UINT *)(settings + 0x14))[0] = 2560; ((UINT *)(settings + 0x14))[1] = 1440;   // a request of the panel's size: as it is
     ((settings_fn)(void *)fn)(engine, settings);
-    CHECK(ar_settings_overrides() == 1 && req[0] == 2560, "a request of the panel's size was changed");
+    CHECK(ar_settings_overrides() == 2 && req[0] == 2560, "a request of the panel's size was changed");
     want = 0;   // no panel size (bridge not running / no presets): as it is
     ((UINT *)(settings + 0x14))[0] = 1920; ((UINT *)(settings + 0x14))[1] = 1080;
     ((settings_fn)(void *)fn)(engine, settings);
-    CHECK(cur[0] == 1920 && ar_settings_overrides() == 1, "changed although the panel wants no size");
+    CHECK(cur[0] == 1920 && ar_settings_overrides() == 2, "changed although the panel wants no size");
     printf("armarender test passed\n");
     return 0;
 }

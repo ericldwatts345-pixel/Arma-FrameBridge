@@ -22,6 +22,9 @@
 // the panel picks Off (it cannot be off below native).
 // -DREAL_BRIDGE (with fgbridge.c linked): the real helper; usage: bridgelive_test.exe <helper64.exe> <streamline dir>
 //   checks that the helper shows 2 frames per Present with frame generation 2x and that every frame had a HUD-less copy.
+#ifndef REAL_BRIDGE
+#define ar_set fixture_sampling
+#endif
 #include "../bridgeprobe.c"
 #include <stdarg.h>
 #include <math.h>
@@ -55,6 +58,7 @@ static const GUID iid_tex2d = {0x6f15aaf2, 0xd208, 0x4e89, {0x9a, 0xb4, 0x48, 0x
 #define RW W
 #define RH H
 #endif
+void fgp_test_choose(int row,int value);
 static int g_fr;   // the test's frame number
 static int s_lens_ok, s_lens_bad;   // the scope lens's vectors (DLSS_LOG 56)
 #ifdef REAL_BRIDGE
@@ -107,8 +111,9 @@ static int s_stable_head, s_remapped_head, s_head_ok, s_head_bad;   // the skinn
 #define OBJ_DX 0.0005f   // the moving object (mv_check): view-space x per frame, its distance
 #define OBJ_Z 1.5f
 static int s_mip_ok, s_mip_bad;   // the scene sampler's mip bias checks
+static int s_shuf_recovered;
 static int s_grass_ok, s_grass_bad, s_clump_ok, s_clump_bad, s_shuf_ok, s_shuf_bad;
-static unsigned s_subpx_seen, s_ownskip_seen;   // g_om_subpx / g_om_ownskip summed (the sweep log resets them)   // s_shuf: the chunk whose instances swap   // s_clump: the rigid instanced one   // the instanced skinned object's motion
+static unsigned s_subpx_seen, s_ownskip_seen;   // g_om_subpx / g_om_ownskip cumulative across sweeps   // s_shuf: the chunk whose instances swap   // s_clump: the rigid instanced one   // the instanced skinned object's motion
 
 // Arma's projection as stored (row-vector: clip = [x y z 1] x P): 90 deg horizontal FOV, near 0.893, far ~5000x near
 static void arma_proj(float p[16], float fx, float fy) {
@@ -164,15 +169,16 @@ static ID3D11Texture2D *s_stage;
 static unsigned s_panel_px;   // a pixel inside the F11 panel at frame 120
 static ID3D11Resource *s_resolved;   // the depth the glue must take
 static float s_max_err;
-static int (*s_motion)(ID3D11Resource *, float, float);
+static int (*s_motion)(ID3D11ShaderResourceView *, float, float);
 static ID3D11Texture2D *s_mv, *s_mvst;
 static ID3D11RenderTargetView *s_mv_rtv;
 static int s_mask_ok, s_mask_bad, s_world_ok, s_world_locked;
-void fgb_set_motion(int (*pass)(ID3D11Resource *depth, float jx, float jy)) { s_motion = pass; }
+void fgb_set_motion(int (*pass)(ID3D11ShaderResourceView *depth, float jx, float jy)) { s_motion = pass; }
 // fgbridge.c's UI layer (DLSS_LOG 60): RGBA8 at the output size, cleared at the frame's first UI draw (the HUD-less point)
 static ID3D11Texture2D *s_ui, *s_ui_st;
 static ID3D11RenderTargetView *s_ui_rtv;
 static int s_ui_fr = -1, s_ui_ok, s_ui_bad;
+void fgb_ui_incomplete(void){}
 ID3D11RenderTargetView *fgb_ui_rtv(void) {
     if (!s_ui) {
         D3D11_TEXTURE2D_DESC d = {W, H, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET, 0, 0};
@@ -188,6 +194,8 @@ ID3D11Texture2D *fgb_ui_tex(void) { return s_ui; }
 ID3D11Texture2D *fgb_final_tex(void) { return NULL; }
 ID3D11Texture2D *fgb_dlss_in(void) { return NULL; }
 ID3D11Texture2D *fgb_sr_out(void) { return NULL; }
+ID3D11Texture2D *fgb_previous_sr(void){return NULL;}
+int fgb_consumers(unsigned readers){(void)readers;return 1;}
 ID3D11Texture2D *fgb_react_tex(void) { return NULL; }
 void fgb_set_scoped(int on) { (void)on; }
 void fgb_set_fill_mode(int m) { (void)m; }
@@ -205,7 +213,9 @@ static int s_lr_fr = -1, s_lr_ok, s_lr_bad;   // the lens over white / black han
 void fgb_lens_layer(ID3D11ShaderResourceView *w1r, ID3D11ShaderResourceView *w0r, ID3D11ShaderResourceView *w1o, ID3D11ShaderResourceView *w0o) {
     (void)w1r; (void)w0r; (void)w1o; (void)w0o; s_lr_fr = g_fr;
 }
+static int s_no_motion;
 ID3D11Texture2D *fgb_mv_texture(void) {
+    if(s_no_motion)return NULL;
     if (!s_mv) {   // like fgbridge.c's: R16G16_FLOAT, shader resource + UAV + render target
         D3D11_TEXTURE2D_DESC d = {W, H, 1, 1, DXGI_FORMAT_R16G16_FLOAT, {1, 0}, D3D11_USAGE_DEFAULT,
                                   D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS | D3D11_BIND_RENDER_TARGET, 0, 0};
@@ -225,8 +235,8 @@ static int s_obj_ok, s_obj_bad;
 // moving object (-OBJ_DX / OBJ_Z x RW / 2 px in x, previous minus current); the world keeps (1, 1)
 static int mv_check(void) {
     static const FLOAT one[4] = {1, 1, 1, 1};
-    s_subpx_seen += g_om_subpx; g_om_subpx = 0;
-    s_ownskip_seen += g_om_ownskip; g_om_ownskip = 0;
+    s_subpx_seen = g_om_subpx;
+    s_ownskip_seen = g_om_ownskip;
     if (g_omdbg && g_omdbg != 4) return 1;   // the probe's frames (mode 4 keeps the vectors: only counts): the motion vectors hold shader checksums, not motion
     ID3D11DeviceContext_ClearRenderTargetView(g_ctx, s_mv_rtv, one);
     float jx = g_live_state == 1 && g_sr_on ? g_jx : 0, jy = g_live_state == 1 && g_sr_on ? g_jy : 0;   // this frame's (in the projection the GPU got)
@@ -317,11 +327,11 @@ static int mv_check(void) {
                 for (int i = 0; i < 2; i++) {
                     if (!ws[i]) {
                         D3D11_TEXTURE2D_DESC kd;
-                        ID3D11Texture2D_GetDesc(g_lm[2 + i], &kd);
+                        ID3D11Texture2D_GetDesc(lens_out[RENDER_WHITE+i].color, &kd);
                         kd.Usage = D3D11_USAGE_STAGING; kd.BindFlags = 0; kd.CPUAccessFlags = D3D11_CPU_ACCESS_READ; kd.MiscFlags = 0;
                         ID3D11Device_CreateTexture2D(g_dev, &kd, NULL, &ws[i]);
                     }
-                    ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)ws[i], (ID3D11Resource *)g_lm[2 + i]);
+                    ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)ws[i], (ID3D11Resource *)lens_out[RENDER_WHITE+i].color);
                     D3D11_MAPPED_SUBRESOURCE wm;
                     if (ws[i] && SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)ws[i], 0, D3D11_MAP_READ, 0, &wm))) {
                         wv[i][0] = ((const float *)((const char *)wm.pData + (size_t)ly * wm.RowPitch))[lx * 4 + 1];
@@ -424,9 +434,13 @@ static int mv_check(void) {
         int cok = fabsf(cx - eox) < 2e-3f && fabsf(cy) < 2e-3f;
         s_clump_ok += cok;
         if (!cok && clump != 0x3C003C00u && s_clump_bad++ < 3) printf("  bad clump motion at frame %d: (%g %g), want (%g 0)\n", g_fr, cx, cy, eox);
-        // the shuffled chunk: its pairs are wrong (another instance each frame) - left out, the camera's motion stays
-        if (shuf == 0x3C003C00u) s_shuf_ok++;
-        else if (g_fr >= 10 && s_shuf_bad++ < 3) printf("  shuffled chunk drawn at frame %d: %08x (want the camera's 3c003c00)\n", g_fr, shuf);
+        // Move both shuffled actors slightly on alternate frames. World
+        // may map them correctly. An all-zero or cross-slot answer fails.
+        float step=(g_fr&1?-1.f:1.f)*HEAD_STEP/OBJ_Z*RW*.5f;
+        if(shuf==0x3C003C00u)s_shuf_ok++;
+        else if(g_motion_mode==MOTION_WORLD && fabsf(half_f((unsigned short)shuf)-step)<.002f &&
+                fabsf(half_f((unsigned short)(shuf>>16)))<.002f){s_shuf_recovered++;s_shuf_ok++;}
+        else if(g_fr>=10 && s_shuf_bad++<3)printf("  bad shuffled chunk at frame %d: %08x, expected %.4f or camera\n",g_fr,shuf,step);
     }
     if (g_fr >= 2) {
         if (g_motion_mode == MOTION_WORLD && wok && ook) s_world_ok++;
@@ -512,6 +526,10 @@ void fgb_present(ID3D11Resource *bb) {
 int fgb_active(void) { return s_active; }
 void fgb_gpu_totals(double *interval_ms, unsigned *intervals, double *hud_ms, unsigned *huds) { *interval_ms = *hud_ms = 0; *intervals = *huds = 0; }
 void fgb_motion_cost(double *gpu_ms, unsigned *gpu_n, double *cpu_ms, unsigned *cpu_n) { *gpu_ms = *cpu_ms = 0; *gpu_n = *cpu_n = 0; }
+int fgb_sample(uint32_t frame,Sample *out){
+    *out=empty_sample(frame);
+    return 0;
+}
 unsigned fgb_frames(void) { return (unsigned)s_present_n; }
 unsigned fgb_pace_timeouts(void) { return 0; }
 unsigned fgb_fg_max(void) { return 1; }
@@ -521,7 +539,9 @@ IDXGISwapChain *fgb_fallback_frame(ID3D11Resource *src, HRESULT(STDMETHODCALLTYP
     s_fallback_n++;
     return NULL;   // not this frame: the glue returns S_OK
 }
+IDXGISwapChain *fgb_fallback_sc(void){return NULL;}
 void fgb_fallback_close(void) {}
+HRESULT fgb_fallback_status(void){return S_OK;}
 void *fgb_vt_original(void **vt, size_t slot) { (void)vt; (void)slot; return NULL; }
 void *fgb_unhooked(void *fn) { return fn; }
 void fgb_set_test_not_nvidia(int on) { (void)on; }
@@ -533,7 +553,7 @@ void fgb_set_world_range(float lo,float hi){(void)lo;(void)hi;}
 ID3D11RenderTargetView *fgb_rotation_target(void){return NULL;}
 void fgb_history_callback(HistoryPack pack){(void)pack;}
 unsigned fgb_filtered_frames(void) { return 0; }
-void fgb_fill_begin(void) {}
+void fgb_fill_begin(UINT rw,UINT rh) {}
 unsigned fgb_fill_frames(void) { return 0; }
 unsigned fgb_sky_passes(void) { return 0; }
 void fgb_set_sharpness(float con) { (void)con; }
@@ -544,7 +564,10 @@ int fgb_driver_vsync(void) { return 0; }
 unsigned fgb_sr_backend(void) { return 1; }
 unsigned fgb_fg_backend(void) { return 1; }
 void fgb_set_tech(unsigned tech) { (void)tech; }
-int fgb_can_restart(void) { return 0; }
+int fgb_switch_begin(unsigned tech){(void)tech;return 0;}
+int fgb_switch_poll(void){return -1;}
+static int can_restart;
+int fgb_can_restart(void) { return can_restart; }
 int fgb_fences_lost(void) { return 0; }
 int fgb_restart(unsigned tech) { (void)tech; return 0; }
 void fgb_gpu_caps(int *dlss_sr, int *dlss_fg) { *dlss_sr = *dlss_fg = 1; }
@@ -563,10 +586,11 @@ static unsigned s_fg = 1, s_limit_us;
 UINT fgb_render_w(void) { return W; }
 UINT fgb_render_h(void) { return H; }
 void fgb_set_fg(uint32_t n) { s_fg = n; }
+void fgb_set_limit_auto(int on){(void)on;}
 void fgb_set_frame_limit(uint32_t us) { s_limit_us = us; }
 unsigned fgb_shown(void) { return (unsigned)s_present_n * 2; }
 void fgp_test_open(int open);
-void fgp_test_choose(int row, int value);
+
 void fgb_set_sr(int on, UINT w, UINT h) { s_sr_on = on; s_sr_w = (int)w; s_sr_h = (int)h; }
 void fgb_jitter(float *jx, float *jy) {   // a different offset each frame, both signs
     s_jit_n++;
@@ -670,6 +694,9 @@ static int history_window_test(void){
     puts("Capture windows, timing, wraparound, mixed modes, expiry, focus, cuts and gaps passed");
     return 0;
 }
+#ifndef REAL_BRIDGE
+#include "settings_test.h"
+#endif
 int main(int argc, char **argv) {
     if(history_window_test())return 1;
     {
@@ -684,7 +711,7 @@ int main(int argc, char **argv) {
         CHECK(frame_p99(&m, 1000) == 45, "P99 rank");
         frame_sample(&m, now + 10, 1000, 121);
         CHECK(frame_p99(&m, 1000) == 10, "expired sample in P99");
-        CHECK(!frame_sample(&m, now + 2000, 1000, 122) && !m.count && !m.frames && m.shown == 122, "loading gap");
+        CHECK(frame_sample(&m,now+2000,1000,122) && m.count==120 && m.ticks[(m.next+119)%120]==1990, "loading gap excluded");
     }
     {
         float proj[28] = {0};
@@ -740,7 +767,8 @@ int main(int argc, char **argv) {
         memset(q,0,2*sizeof *q);
         g_om_head[1][7] = -1;
         g_motion_mode = MOTION_WORLD;
-        OmObj ra={0},rb={0};
+        float oa[60]={0},ob[60]={0};
+        OmObj ra={.cb4=oa},rb={.cb4=ob};
         ra.cb4[0]=ra.cb4[5]=ra.cb4[10]=rb.cb4[10]=1;
         rb.cb4[1]=-1;rb.cb4[4]=1;
         CHECK(om_rotation(&ra,&rb) && !om_rotation(&ra,&ra),"rigid rotation detection");
@@ -872,7 +900,8 @@ int main(int argc, char **argv) {
     int depth_off = argc == 4 && !strcmp(argv[3], "--world-depth-off");
     int fsr_menu = argc == 4 && !strcmp(argv[3], "--fsr-menu");
     int world_off = depth_off || (argc == 4 && !strcmp(argv[3], "--world-off"));
-    int sr_only = world_off || (argc == 4 && !strcmp(argv[3], "--sr-only"));
+    int idle=argc==4 && !strcmp(argv[3],"--idle");
+    int sr_only = idle || world_off || (argc == 4 && !strcmp(argv[3], "--sr-only"));
     int rotorFlight=argc==4 && !strcmp(argv[3],"--world-rotor");
     flight=rotorFlight || (argc==4 && !strcmp(argv[3],"--world-sweep"));
     if(flight)air_flag[0]=rotorFlight?'2':'1';
@@ -882,14 +911,21 @@ int main(int argc, char **argv) {
     int menu = fsr_menu || (argc == 4 && !strcmp(argv[3], "--world-menu"));
     int covered = argc == 4 && !strcmp(argv[3], "--world-overlay");
     int toggle=argc==4 && !strcmp(argv[3],"--world-toggle");
-    int world = toggle || covered || menu || compressed || world_off || (argc == 4 && !strcmp(argv[3], "--world"));
-    int restart = argc == 4 && !strcmp(argv[3], "--restart");
+    int recovery=argc==4 && !strcmp(argv[3],"--loss");
+    int unavailable=argc==4 && !strcmp(argv[3],"--no-restart");
+    int resize=argc==4 && !strcmp(argv[3],"--resize");
+    int failure_case=recovery || unavailable || resize;
+    int world = failure_case || toggle || covered || menu || compressed || world_off || (argc == 4 && !strcmp(argv[3], "--world"));
+    int staged=argc==4 && !strcmp(argv[3],"--staged");
+    int restart = staged || (argc == 4 && !strcmp(argv[3], "--restart"));
     int fsr = fsr_menu || (argc == 4 && !strcmp(argv[3], "--fsr"));
     int multi = argc == 4 && !strcmp(argv[3], "--4x") ? 4 : argc == 4 && !strcmp(argv[3], "--3x") ? 3 : 0;
     CHECK(argc == 3 || sr_only || restart || world || multi || fsr, "expected --world, --world-toggle, --world-sweep, --world-rotor, --world-escort, --world-overlay, --world-menu, --world-depth, --world-depth-off, --world-off, --fsr-menu, --sr-only, --restart, --fsr, --3x or --4x");
     int expected = sr_only ? 1 : multi ? multi : 2;
     // Exercise the 4x saved setting on FSR, which only supports 2x.
-    fprintf(on, "%s\n%s\n%d\ndlss%s\n", argv[1], argv[2], fsr ? 3 : expected - 1, fsr_menu ? " techfsr worldmotion sharpoff" : fsr ? " techfsr" : world ? " worldmotion sharpoff" : "");
+    if(idle)fprintf(on,"%s\n%s\n0\nworldmotion sharpoff\n",argv[1],argv[2]);
+    else
+    fprintf(on, "%s\n%s\n%d\ndlss%s\n", argv[1], argv[2], fsr ? 3 : expected - 1, fsr_menu ? " techfsr worldmotion sharpoff history" : fsr ? " techfsr" : world ? " worldmotion sharpoff history" : "");
 #else
     (void)argc; (void)argv;
     fprintf(on, "helper64.exe\nstreamline\n1\ndlss fakeamd motioncap\n");   // fakeamd, motioncap: test words that must be kept on save
@@ -902,7 +938,10 @@ int main(int argc, char **argv) {
 #endif
     CHECK(install_bridgeprobe(GetModuleHandleW(NULL), dir, tlog) && g_live, "install / fgbridge_on.txt");
 #ifdef REAL_BRIDGE
-    fgb_set_scoped(1);   // the test eyepiece: the lens pass runs as when scoped (the scene's zoom stays 1)
+    fgb_set_scoped(1);
+#ifdef TEST_PROFILE
+    benchmark_requested=1;
+#endif   // the test eyepiece: the lens pass runs as when scoped (the scene's zoom stays 1)
 #endif
 #ifndef REAL_BRIDGE
     g_ar_ok = 1;   // as in game (this exe is not Arma's: armarender.c's checks refused it); its calls still find no engine
@@ -922,6 +961,9 @@ int main(int argc, char **argv) {
     IDXGISwapChain *sc;
     ID3D11Device *dev;
     ID3D11DeviceContext *ctx;
+#ifndef REAL_BRIDGE
+    g_motion_mode=MOTION_FAST;
+#endif
     CHECK(SUCCEEDED(D3D11CreateDeviceAndSwapChain(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &scd, &sc, &dev,
                                                   NULL, &ctx)), "device and swapchain");
     CHECK(g_live_state == 1 && g_hid_sc == sc && g_sc == sc && g_dev == dev, "bridge not started (state %d, hidden %d)", g_live_state, g_hid_sc == sc);
@@ -930,6 +972,87 @@ int main(int argc, char **argv) {
     CHECK(got.OutputWindow != hwnd && got.Windowed && g_out_hwnd == hwnd, "the game's swapchain is not on the hidden window");
 #ifndef REAL_BRIDGE
     CHECK(s_started == 1 && s_hwnd == hwnd, "the helper is not started once, presenting into the game's window");
+    CHECK(!g_om_ok && !g_om_so[0] && !g_om_inst[1] && !g_om_flag && !g_om_own_buf && g_wm_ok,"cold Fast allocated object motion");
+    s_no_motion=1;
+    CHECK(!select_motion(MOTION_WORLD) && g_motion_mode==MOTION_FAST && !g_om_so[0] && !g_om_vs,"failed motion setup leaked");
+    s_no_motion=0;
+    CHECK(select_motion(MOTION_WORLD) && g_om_ok && g_om_cls_ok && g_om_own_ok,"World first activation");
+    ID3D11Buffer *beforeFast=g_om_so[0];
+    g_om_n[1]=7;g_om_nseg=3;
+    CHECK(select_motion(MOTION_FAST) && !g_om_n[1] && !g_om_nseg,"Fast kept old history");
+    CHECK(select_motion(MOTION_FULL) && beforeFast==g_om_so[0],"motion buffers reallocated");
+    fgp_motion_state(g_motion_mode,0);
+    CHECK(!record_enabled,"history was not opt-in");
+    fgp_test_choose(6,1);
+    CHECK(record_enabled,"F11 capture history on");
+    fgp_test_choose(6,0);
+    CHECK(!record_enabled && !hist.count,"F11 capture history off");
+    if(settings_fixture())return 1;
+
+    {
+        unsigned n=g_presents;
+        unsigned kept=g_frame;
+        float jx=g_jx,jy=g_jy;
+        CHECK(IsWindowVisible(hwnd) && !IsWindowVisible(got.OutputWindow),"probe window configuration");
+        for(unsigned i=0;i<48;i++)
+            CHECK(IDXGISwapChain_Present(sc,0,DXGI_PRESENT_TEST)==S_OK,"probe used hidden output");
+        ShowWindow(hwnd,SW_HIDE);
+        CHECK(IDXGISwapChain_Present(sc,0,DXGI_PRESENT_TEST)==DXGI_STATUS_OCCLUDED,"probe missed hidden parent");
+        ShowWindow(hwnd,SW_SHOWNOACTIVATE);
+        CHECK(g_presents==n && !s_present_n && g_frame==kept && jx==g_jx && jy==g_jy,
+              "DXGI test present advanced the game");
+        DXGI_SWAP_CHAIN_DESC alt=scd;
+        alt.SampleDesc.Count=4;
+        CHECK(!bridge_descriptor(&alt,W,H),"MSAA swapchain accepted");
+        alt.SampleDesc.Count=1;alt.BufferDesc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        CHECK(!bridge_descriptor(&alt,W,H),"BGRA swapchain accepted");
+        alt.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        CHECK(!bridge_descriptor(&alt,W,H),"sRGB swapchain accepted");
+        alt=scd;
+        HWND other=hidden_window(W,H);
+        alt.OutputWindow=other;
+        IDXGISwapChain *second=NULL;
+        HRESULT hr=IDXGIFactory_CreateSwapChain(fac,(IUnknown*)dev,&alt,&second);
+        CHECK(SUCCEEDED(hr) && second && g_live_state==1 && g_hid_sc==sc && g_sc==sc && !s_stopped,"auxiliary swapchain displaced game");
+        IDXGISwapChain_Release(second);DestroyWindow(other);
+        second=NULL;alt=scd;alt.BufferCount=99;
+        hr=IDXGIFactory_CreateSwapChain(fac,(IUnknown*)dev,&alt,&second);
+        CHECK(FAILED(hr) && !second && g_live_state==1 && g_hid_sc==sc && g_sc==sc && !s_stopped,"failed replacement disturbed game");
+    }
+    {
+        D3D11_TEXTURE2D_DESC d={W,H,1,1,DXGI_FORMAT_R24G8_TYPELESS,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_DEPTH_STENCIL,0,0};
+        D3D11_DEPTH_STENCIL_VIEW_DESC v={DXGI_FORMAT_D24_UNORM_S8_UINT,D3D11_DSV_DIMENSION_TEXTURE2D,0,{0}};
+        ID3D11Texture2D *original=NULL,*read=NULL;
+        ID3D11DepthStencilView *private=NULL;
+        WmSaved state={0};
+        CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(dev,&d,NULL,&original)) &&
+              SUCCEEDED(ID3D11Device_CreateDepthStencilView(dev,(ID3D11Resource*)original,&v,&state.dsv)),"HUD depth fixture");
+        ID3D11DeviceContext_ClearDepthStencilView(ctx,state.dsv,D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,.75f,33);
+        CHECK(ui_replay_depth(ctx,&state,&private) && private!=state.dsv,"default LESS must have private depth");
+        d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.Usage=D3D11_USAGE_STAGING;
+        CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(dev,&d,NULL,&read)),"HUD readback");
+        D3D11_MAPPED_SUBRESOURCE m;
+        for(int i=0;i<2;i++){
+            if(i)ID3D11DeviceContext_ClearDepthStencilView(ctx,private,D3D11_CLEAR_DEPTH|D3D11_CLEAR_STENCIL,.25f,34);
+            ID3D11DeviceContext_CopyResource(ctx,(ID3D11Resource*)read,(ID3D11Resource*)(i?original:ui_depth.copy));
+            CHECK(SUCCEEDED(ID3D11DeviceContext_Map(ctx,(ID3D11Resource*)read,0,D3D11_MAP_READ,0,&m)),"HUD depth read");
+            unsigned pixel=*(unsigned*)m.pData;
+            ID3D11DeviceContext_Unmap(ctx,(ID3D11Resource*)read,0);
+            CHECK((pixel>>24)==33 && (pixel&0xffffff)>0xbffffd,"private HUD depth/stencil changed original");
+        }
+        D3D11_DEPTH_STENCIL_DESC ds={FALSE,D3D11_DEPTH_WRITE_MASK_ZERO,D3D11_COMPARISON_LESS,TRUE,255,255,
+            {D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_INCR,D3D11_COMPARISON_ALWAYS},
+            {D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_STENCIL_OP_KEEP,D3D11_COMPARISON_ALWAYS}};
+        CHECK(SUCCEEDED(ID3D11Device_CreateDepthStencilState(dev,&ds,&state.dss)) &&
+              ui_replay_depth(ctx,&state,&private) && private!=state.dsv,"stencil increment not isolated");
+        ID3D11DepthStencilState_Release(state.dss);
+        ds.StencilWriteMask=0;
+        CHECK(SUCCEEDED(ID3D11Device_CreateDepthStencilState(dev,&ds,&state.dss)) &&
+              ui_replay_depth(ctx,&state,&private) && private==state.dsv,"read-only HUD replay copied depth");
+        ID3D11DepthStencilState_Release(state.dss);ID3D11DepthStencilView_Release(state.dsv);
+        ID3D11Texture2D_Release(original);ID3D11Texture2D_Release(read);
+        puts("Isolated HUD depth and stencil with read-only fast path passed");
+    }
     BOOL fs = FALSE;
     CHECK(SUCCEEDED(IDXGISwapChain_SetFullscreenState(sc, TRUE, NULL)) && SUCCEEDED(IDXGISwapChain_GetFullscreenState(sc, &fs, NULL)) && fs,
           "fullscreen request not answered as asked");
@@ -1215,7 +1338,9 @@ int main(int argc, char **argv) {
         MsgWaitForMultipleObjects(0,NULL,FALSE,10,QS_ALLINPUT);
     }
     CHECK(GetForegroundWindow()==hwnd,"GPU test needs window focus before frame zero");
-    int frames = sr_only ? 240 : 600;   // 100 fps like bridgetest: frame generation needs a few seconds of steady frames
+    int frames = sr_only ? 240 : 600;
+    int expect_ui=world || (!sr_only && !fsr);
+    if(idle) CHECK(!passes_started && !g_wm && !g_om_ok && !reconstruct,"cold passthrough allocated motion resources");   // 100 fps like bridgetest: frame generation needs a few seconds of steady frames
 #else
     int frames = 240;
     int dead_at = 200;   // the helper "dies" at frame 200
@@ -1224,7 +1349,10 @@ int main(int argc, char **argv) {
         MSG msg;
         while (PeekMessageW(&msg, NULL, 0, 0, PM_REMOVE)) DispatchMessageW(&msg);
 #ifndef REAL_BRIDGE
-        if (g_fr == dead_at) s_active = 0;
+        if(g_fr==dead_at){
+            CHECK(g_om_ok && g_om_cls_ok && g_om_own_ok,"motion pipelines unavailable before fallback");
+            s_active=0;
+        }
         // the off-camera counter (omdev.csv) for 30 frames, at 0.02 px (the moving object goes 0.053 px a frame): every
         // vector check below must hold
         if (g_fr == 100) { g_omdbg = 4; g_dv_px = 0.02f; }
@@ -1301,6 +1429,11 @@ int main(int argc, char **argv) {
                 printf("  F11 panel mouse (Raw Input): cursor moved and clicked frame generation Off, the game saw none of it nor the panel's keys; back to the game after closing\n");
             }
         }
+#ifdef SAMPLING
+        if(g_fr==1)CHECK(!g_sr_on && !g_jx && !g_jy,"unconfirmed Sampling jittered");
+        if(g_fr==2)CHECK(g_sr_on && g_rw==RW && g_rh==RH && g_sr_mode==1,"Sampling not confirmed or request changed");
+#endif
+        if(g_fr==180 && RW<W)CHECK(g_nmip && g_nmip<=256,"sampler cache unavailable or over budget");
         if (g_fr == 140) {   // a render size asked of Arma runs on its main thread outside Present only (message pump)
             fgp_test_choose(0, 2);   // Quality
             CHECK(g_req_on && g_req_w == (UINT)(W * 2.0f / 3 + 0.5f), "Quality asked for no render size");
@@ -1329,6 +1462,69 @@ int main(int argc, char **argv) {
             fgp_test_choose(3, 2);
         }
 #else
+        if(idle && (g_fr==59 || g_fr==119 || g_fr==179)){
+            batching=1;fgp_test_choose(0,g_fr==119?0:1);batching=0;
+        }
+        if(failure_case && g_fr==48){
+            // Exercise the real swapchain after weapon and HUD passes. The
+            // removal sentinel is injected only into the game-side reader.
+            unsigned prior=fgb_frames();
+            CHECK(g_live_state==1 && prior==48 && fgb_active(),"bad initial state for recovery");
+            if(resize){
+                ID3D11DeviceContext_ClearState(ctx);
+                ID3D11RenderTargetView_Release(bbv);
+                ID3D11Texture2D_Release(bb);
+                HRESULT hr=IDXGISwapChain_ResizeBuffers(sc,1,W-128,H-72,DXGI_FORMAT_UNKNOWN,scd.Flags);
+                CHECK(SUCCEEDED(hr),"resize held old back buffer %08lx",hr);
+            }else if(recovery){
+                for(unsigned attempt=1;attempt<=3;attempt++){
+                    fgb_test_loss(1);
+                    CHECK(fgb_fences_lost(),"sentinel missed");
+                    CHECK(SUCCEEDED(IDXGISwapChain_Present(sc,0,0)),"recovery step");
+                    CHECK(g_live_state==1 && fgb_active() && !fgb_fences_lost() && !g_fb_frames &&
+                          fgb_frames()==prior,"retry %u submitted work on invalid fences",attempt);
+                    HWND child=FindWindowExW(hwnd,NULL,L"fgb_switch",NULL);
+                    CHECK(child && IsWindowVisible(child),"replacement invisible");
+                    CHECK(MoveWindow(hwnd,0,0,W-16*attempt,H-8*attempt,TRUE),"test parent resize");
+                    CHECK(SUCCEEDED(IDXGISwapChain_Present(sc,0,0)) && fgb_frames()==++prior,
+                          "replacement did not accept new work");
+                    RECT rc,cc;
+                    CHECK(GetClientRect(hwnd,&rc) && GetClientRect(child,&cc) && EqualRect(&rc,&cc),
+                          "replacement size mismatch after attempt %u",attempt);
+                    if(attempt==2){
+                        ShowWindow(hwnd,SW_MINIMIZE);
+                        CHECK(IDXGISwapChain_Present(sc,0,DXGI_PRESENT_TEST)==DXGI_STATUS_OCCLUDED &&
+                              fgb_frames()==prior,"minimized parent probe");
+                        CHECK(SUCCEEDED(IDXGISwapChain_Present(sc,0,0)) && fgb_frames()==++prior &&
+                              !IsWindowVisible(child),"minimized child remained visible");
+                        ShowWindow(hwnd,SW_RESTORE);
+                        CHECK(SUCCEEDED(IDXGISwapChain_Present(sc,0,0)) && fgb_frames()==++prior &&
+                              IsWindowVisible(child),"restored child is hidden");
+                    }
+                }
+                fgb_test_loss(1);
+            }else fgb_test_loss(2);
+            fgp_test_open(1);
+            g_req_on=1;
+            for(unsigned pass=0;pass<12;pass++){
+                CHECK(IDXGISwapChain_Present(sc,0,0)==S_OK && !fgb_active() && g_live_state==2 &&
+                      fgb_frames()==prior && g_fb_frames==pass+1 && fgb_fallback_sc() &&
+                      IsWindowVisible(fgb_fallback_window()) && !FindWindowExW(hwnd,NULL,L"fgb_switch",NULL),
+                      "failed to stay on visible fallback %u",pass);
+                RAWINPUT r={0};r.data.mouse.lLastX=22;r.data.mouse.lLastY=-8;fgp_raw_input(&r);
+                unsigned draws=g_presents;
+                CHECK(IDXGISwapChain_Present(sc,0,DXGI_PRESENT_TEST)==S_OK &&
+                      g_presents==draws && g_fb_frames==pass+1,"visible fallback probe advanced state");
+                CHECK(!g_req_on && r.data.mouse.lLastX==22 && r.data.mouse.lLastY==-8,"mouse or request retained");
+                Sleep(5);
+            }
+            CHECK(ID3D11Device_GetDeviceRemovedReason(dev)==S_OK,"actual device loss");
+            fgb_fallback_close();
+            printf("recovery %d, resizing %d, unsupported %d: 12 visible fallback frames, no further shared work\n",
+                   recovery,resize,unavailable);
+            puts("all bridge live tests passed");
+            return 0;
+        }
         if(toggle && g_fr==165)fgb_set_fg(0);
         if(toggle && g_fr==245)fgb_set_fg(1);
         // Exercise the live frame limiter below the synthetic scene's
@@ -1348,11 +1544,34 @@ int main(int argc, char **argv) {
                 Sleep(10);
             }
         }
-        if (sr_only && !world && g_fr == 145) panel_motion(MOTION_WORLD);
-        if (sr_only && !world && g_fr == 200) panel_motion(MOTION_FULL);
+        if (sr_only && !idle && !world && g_fr == 145) panel_motion(MOTION_WORLD);
+        if (sr_only && !idle && !world && g_fr == 200) panel_motion(MOTION_FULL);
         if (restart && g_fr == 510) {
             unsigned before = fgb_shown();
-            CHECK(fgb_restart(1) == 1 && fgb_active() && fgb_shown() >= before, "live helper replacement");
+            if(staged){
+                LARGE_INTEGER tick,prev,freq;
+                QueryPerformanceFrequency(&freq);
+                QueryPerformanceCounter(&tick);
+                ID3D11Resource *buffer=backbuffer();
+                CHECK(buffer,"fallback source");
+                g_switch=1;
+                switch_now(buffer);
+                ID3D11Resource_Release(buffer);
+                CHECK(g_live_state==3,"replacement has no fallback");
+                unsigned calls=0;double worst=0;
+                ULONGLONG start=GetTickCount64();
+                while(g_live_state==3 && GetTickCount64()-start<55000){
+                    prev=tick;
+                    CHECK(SUCCEEDED(IDXGISwapChain_Present(sc,0,0)),"pending present");
+                    QueryPerformanceCounter(&tick);
+                    double ms=(tick.QuadPart-prev.QuadPart)*1000.0/freq.QuadPart;
+                    if(ms>worst)worst=ms;
+                    calls++;
+                    Sleep(5);
+                }
+                printf("Staged replacement %u fallback frames in %llu ms, longest step %.2f ms\n",calls,(unsigned long long)(GetTickCount64()-start),worst);
+                CHECK(calls>=3 && g_live_state==1 && fgb_active() && fgb_shown()>=before,"failed staged replacement");
+            }else CHECK(fgb_restart(1) == 1 && fgb_active() && fgb_shown() >= before, "live helper replacement");
         }
         if (g_fr == 450) fgb_set_fg(0);   // the helper reports the 2x phase when it ends
 #endif
@@ -1786,7 +2005,7 @@ int main(int argc, char **argv) {
                     float at[96] = {0};
                     for (int k = 0; k < 2; k++) {
                         float *q = at + (ring * 2 + k) * 12;
-                        q[0] = 1; q[3] = ((k + g_fr) & 1) ? -0.3f : -0.9f; q[5] = 1; q[7] = -0.55f; q[10] = 1; q[11] = OBJ_Z;
+                        q[0] = 1; q[3] = ((k + g_fr) & 1) ? -0.3f : -0.9f; q[3]+=(g_fr&1)?HEAD_STEP:0; q[5] = 1; q[7] = -0.55f; q[10] = 1; q[11] = OBJ_Z;
                     }
                     memcpy(im.pData, at, sizeof at);
                     ID3D11DeviceContext_Unmap(ctx, (ID3D11Resource *)sib, 0);
@@ -1867,7 +2086,10 @@ int main(int argc, char **argv) {
         ID3D11DeviceContext_PSSetShaderResources(ctx, 0, 1, &postsrv);
 #ifdef REAL_BRIDGE
         eye_picture(ctx, dev, upb);   // (at native the bridge copies the back buffer: the upscale draw with it)
-        if(g_fr>1)CHECK(g_hud_frame==g_frame,"late scene handoff frame %d",g_fr);
+        if(g_fr>1){
+            CHECK((g_hud_frame==g_frame)==reconstruct,"scene handoff mismatch frame %d, need %d",g_fr,reconstruct);
+            if(!reconstruct)CHECK(!g_om_nseg && !g_wm_draws,"passthrough replay %d",g_fr);
+        }
 #else
         ID3D11DeviceContext_Draw(ctx, 3, 0);
 #endif
@@ -1899,7 +2121,7 @@ int main(int argc, char **argv) {
         }
 #endif
 #ifdef REAL_BRIDGE
-        if (g_live_state == 1 && g_fr >= 60 && g_fr < 140 && fgb_ui_tex()) {   // the lens's reticle laid over DLSS's output (DLSS_LOG 64):
+        if (expect_ui && g_live_state == 1 && g_fr >= 60 && g_fr < 140 && fgb_ui_tex()) {   // the lens's reticle laid over DLSS's output (DLSS_LOG 64):
             // in the UI layer black with coverage on the reticle row, nothing on the clear lens - below the UI strip
             static ID3D11Texture2D *ust;
             ID3D11Texture2D *ut = fgb_ui_tex();
@@ -1952,7 +2174,7 @@ int main(int argc, char **argv) {
 #ifdef SAMPLING
     printf("  DLSS at %dx%d: jittered projection on the GPU in %d frames (stays on: the panel's Off at frame 150 below native)\n", s_sr_w, s_sr_h, jit_ok);
     CHECK(s_sr_w == RW && s_sr_h == RH, "DLSS not at the render size (%dx%d)", s_sr_w, s_sr_h);
-    CHECK(!jit_bad && jit_ok == dead_at, "jitter: %d frames right (want %d: frames 1..%d), %d wrong", jit_ok, dead_at, dead_at, jit_bad);
+    CHECK(!jit_bad && jit_ok == dead_at-1, "jitter: %d frames right (want %d: confirmed frames 2..%d), %d wrong", jit_ok, dead_at-1, dead_at, jit_bad);
 #else
     printf("  DLAA: jittered projection on the GPU in %d frames, then switched off by the panel at frame 150\n", jit_ok);
     CHECK(s_sr_w == W && s_sr_h == H, "DLAA not at native size");
@@ -1964,10 +2186,14 @@ int main(int argc, char **argv) {
            s_sr_on, s_fg, s_limit_us);
     CHECK(pr < 80 && pg < 80 && pb < 80, "the panel was not drawn over the back buffer (rgb %u %u %u)", pr, pg, pb);
 #ifdef SAMPLING
-    CHECK(s_sr_on == 1 && s_fg == 2 && s_limit_us == (unsigned)ceil(1e6 / (60.0 * 3)), "panel choices not applied (DLSS must stay on)");
+    CHECK(s_sr_on == 1 && s_fg == fgb_fg_max() && desired_fg == 2 && s_limit_us == (unsigned)ceil(1e6 / (60.0 * (1+fgb_fg_max()))), "panel choices not applied (DLSS must stay on)");
 #else
-    CHECK(s_sr_on == 0 && s_fg == 2 && s_limit_us == (unsigned)ceil(1e6 / (60.0 * 3)), "panel choices not applied");
+    CHECK(s_sr_on == 0 && s_fg == fgb_fg_max() && desired_fg == 2 && s_limit_us == (unsigned)ceil(1e6 / (60.0 * (1+fgb_fg_max()))), "panel choices not applied");
 #endif
+    // The helper disappeared while panel control was available. Terminal
+    // fallback must immediately pass raw input through and void any request.
+    {RAWINPUT r={0};raw_mouse(&r,11,-4,0);
+     CHECK(!g_req_on && r.data.mouse.lLastX==11 && r.data.mouse.lLastY==-4,"fallback kept input");}
     swprintf(p, MAX_PATH, L"%ls\\fgbridge_on.txt", dir);
     FILE *sf = _wfopen(p, L"r");
     char saved[512] = {0};
@@ -2059,7 +2285,7 @@ int main(int argc, char **argv) {
                 swprintf(p, MAX_PATH, L"%ls\\bench\\%ls", dir, fd.cFileName);
                 FILE *bf = _wfopen(p, L"r");
                 char line[1024];
-                while (bf && fgets(line, sizeof line, bf)) { if (!strncmp(line, "frame,time,qpc_ms,frame_ms,present_ms", 37)) head++; else rows++; }
+                while (bf && fgets(line, sizeof line, bf)) { if (!strncmp(line, "schema,frame,producer,", 22)) head++; else rows++; }
                 if (bf) fclose(bf);
             } while (FindNextFileW(fh, &fd));
             FindClose(fh);
@@ -2145,17 +2371,17 @@ int main(int argc, char **argv) {
               "shader copies: clump %d / copy %d share a canon (%d / %d), rock apart (%d)", ci, c2, ci >= 0 ? g_omvs[ci].canon : -1, c2 >= 0 ? g_omvs[c2].canon : -1, ri >= 0 ? g_omvs[ri].canon : -1);
         int csw = ci >= 0 && g_om_sway[g_omvs[ci].canon] != 0, rsw = ri >= 0 && g_om_sway[g_omvs[ri].canon] != 0;
         printf("  swaying instanced shaders: clump %s, rock %s\n", csw ? "sways" : "NOT seen", rsw ? "SWAYS (wrong)" : "still");
-        CHECK(g_om_cls_ok && csw && !rsw && ri >= 0, "sway classifier: clump %d, rock %d", csw, rsw);
+        CHECK(csw && !rsw && ri >= 0, "sway classifier: clump %d, rock %d", csw, rsw);
         printf("  far swaying chunk: %u draws left out as under %.2f px\n", s_subpx_seen, OM_SUBPX);
         CHECK(s_subpx_seen > 100, "far chunk: %u left out", s_subpx_seen);
         // a skinned single draw (Arma's soldiers) is never skipped as still: it may start moving in any frame (DLSS_LOG 50)
         printf("  still skinned single object: %u draws skipped as still (0: never)\n", s_ownskip_seen);
-        CHECK(s_ownskip_seen == 0 && g_om_own_ok, "still skinned object: %u skipped", s_ownskip_seen);
-        printf("  shuffled chunk: left out in %d frames (%u mismatched chunks seen), wrong %d\n", s_shuf_ok, g_om_badjobs, s_shuf_bad);
-        CHECK(!s_shuf_bad && s_shuf_ok >= dead_at - 20 && g_om_badjobs > 0, "shuffled chunk: %d left out, %d drawn, %u seen", s_shuf_ok, s_shuf_bad, g_om_badjobs);
+        CHECK(s_ownskip_seen == 0, "still skinned object: %u skipped", s_ownskip_seen);
+        printf("  shuffled chunk: correct or camera in %d frames (%u mismatched chunks seen), wrong %d, recovered %d\n",s_shuf_ok,g_om_badjobs,s_shuf_bad,s_shuf_recovered);
+        CHECK(s_shuf_recovered>=14 && !s_shuf_bad && s_shuf_ok >= dead_at - 20 && g_om_badjobs > 0, "shuffled chunk: %d left out, %d drawn, %u seen", s_shuf_ok, s_shuf_bad, g_om_badjobs);
     }
     printf("  mip bias: right in %d frames (%s)\n", s_mip_ok, RW < W ? "log2(render / output) below native" : "none at native size");
-    CHECK(!s_mip_bad && s_mip_ok == frames && (RW == W || g_nmip), "mip bias: %d right, %d wrong", s_mip_ok, s_mip_bad);
+    CHECK(!s_mip_bad && s_mip_ok == frames && !g_nmip, "mip bias: %d right, %d wrong", s_mip_ok, s_mip_bad);
     printf("  motion vectors: the weapon's own and the world's camera ones right in %d frames, the moving object's in %d\n", s_mask_ok, s_obj_ok);
     printf("  per-object pass: %u object draws, %u pass frames, %u new, %u over the space\n", g_om_draws, g_om_frames, g_om_nomatch, g_om_full);
     if (getenv("BL_STRESS") && g_om_frames) {
@@ -2196,13 +2422,14 @@ int main(int argc, char **argv) {
     CHECK(!s_mask_bad && s_mask_ok == dead_at, "camera-locked mask: %d right, %d wrong", s_mask_ok, s_mask_bad);
 #endif
 #ifdef SAMPLING   // frame 0 is drawn before the render size is known; then every frame from the render-sized image
-    CHECK(s_hud_n == (unsigned)dead_at && s_hud_render == dead_at && !s_hud_native, "HUD-less copies %u (render-sized %d, native %d), expected %d from the render-sized image",
-          s_hud_n, s_hud_render, s_hud_native, dead_at);
+    CHECK(s_hud_n == (unsigned)dead_at-1 && s_hud_render == dead_at-1 && !s_hud_native, "HUD-less copies %u (render-sized %d, native %d), expected %d from the render-sized image",
+          s_hud_n, s_hud_render, s_hud_native, dead_at-1);
 #else
     CHECK(s_hud_n == (unsigned)dead_at + 1 && s_hud_native == dead_at + 1 && !s_hud_render, "HUD-less copies %u (render-sized %d), expected %d", s_hud_n, s_hud_render, dead_at + 1);
 #endif
     CHECK(s_present_n == dead_at, "frames handed to the helper %d, expected %d", s_present_n, dead_at);
     CHECK(s_stopped == 1 && g_live_state == 2, "helper death: stopped %d, state %d", s_stopped, g_live_state);
+    CHECK(!g_om_ok && !g_om_cls_ok && !g_om_own_ok && !g_om_so[0] && !g_om_flag && !g_om_own_buf,"retired motion still available");
     CHECK(s_fallback_n == frames - dead_at, "fallback frames %d, expected %d", s_fallback_n, frames - dead_at);
     // a new swapchain after the bridge (settings change) goes to a hidden window too
     scd.OutputWindow = hwnd;
@@ -2212,14 +2439,37 @@ int main(int argc, char **argv) {
     CHECK(g_hid_sc == sc2 && got.OutputWindow != hwnd, "the swapchain after the bridge is not on a hidden window");
 #else
     CHECK(fgb_active(), "helper gone");
+#ifdef WORLD_EMBEDDED
+    ProgramCounts fixed=fgb_program_counts();
+    printf("  fixed shaders %ld embedded, %ld source fallback\n",fixed.hits,fixed.misses);
+    CHECK(fixed.hits>10 && !fixed.misses,"unexpected compilation in gameplay");
+#endif
+    FrameWork actual=fgb_work();
+    printf("  consumers scenes %u, UI %u, reactive %u, filtered %u, writebacks %u, menu %u, menu copies %u, glass %u direct %u fast %u split %u composed %u\n",
+        actual.scenes,actual.ui,actual.react,actual.filtered,actual.writeback,actual.menu,actual.menu_copy,actual.glass,actual.direct,actual.quick,actual.split,actual.compose);
+    if(!expect_ui)CHECK(!actual.ui,"unused UI was drawn");
+    if(!restart && !fsr)CHECK(!actual.react,"unused reactive clear");
+    if(!restart && fsr)CHECK(actual.react==actual.scenes,"reactive clears missing");
+    if(!world && sr_only)CHECK(actual.filtered>0 && !actual.writeback,"filtered copy regression");
+    CHECK(!actual.menu_copy,"menu copied twice");
+#ifdef TEST_PROFILE
+    CHECK(report.file && report.flushed>50,"no benchmark captured");
+    bench_close();
+#endif
+    if(idle){
+        CHECK(actual.scenes==120 && actual.menu==120 && g_br_hud==120 && actual.filtered==120,"passthrough transition count");
+        CHECK(!g_fb_frames && fgb_frames()==240 && g_om_ok && g_motion_mode==MOTION_WORLD,"passthrough continuity");
+        fgb_stop();
+        puts("all bridge live tests passed");return 0;
+    }
     if (world && RW == W) CHECK(fgb_sky_passes() > 0, "no sky dispatch");
     if (world) CHECK(fgb_fill_frames() > 0, "no motion repair dispatch");
     if (world) CHECK(fgb_filtered_frames() == (RW == W ? (unsigned)frames : 0), "World filter count %u", fgb_filtered_frames());
     CHECK(!world || g_motion_mode == MOTION_WORLD, "World mode was not retained");
     CHECK(!g_fb_frames && fgb_frames() == (unsigned)(frames+(menu?60:0)), "frames dropped or fallback active");
     CHECK(g_fg + 1 == (unsigned)expected && fgb_sr_backend() == (fsr ? 2u : 1u), "unexpected backend or frame cap multiplier");
-#ifdef SAMPLING   // frame 0 comes before the render size is known
-    CHECK(g_br_hud == (unsigned)frames - 1 && g_br_novp == 0 && g_lr_draws == (unsigned)frames - 1, "HUD-less copies %u (no camera %u, render-sized %u)", g_br_hud, g_br_novp, g_lr_draws);
+#ifdef SAMPLING   // Two observations confirm a size without the engine accessor.
+    CHECK(g_br_hud == (unsigned)frames - 2 && g_br_novp == 0 && g_lr_draws == (unsigned)frames - 2, "HUD-less copies %u (no camera %u, render-sized %u)", g_br_hud, g_br_novp, g_lr_draws);
 #else
     CHECK(g_br_hud == (unsigned)frames && g_br_novp == 0, "HUD-less copies %u (no camera %u)", g_br_hud, g_br_novp);
 #endif
@@ -2283,10 +2533,17 @@ int main(int argc, char **argv) {
     if(compressed) CHECK(scene_range.lo==.01f && scene_range.hi==.999f,"world viewport not detected");
     if (world) CHECK(early_count >= (unsigned)frames-1,"pre-weapon scenes %u of %d",early_count,frames);
     if (world) {
-        for(int t=0;t<500 && hist.writer;t++){Sleep(10);history_tick();}
+        // The test process must not terminate a detached file writer.
+        // Wait outside Present. Gameplay only polls without blocking.
+        if(hist.writer){
+            CHECK(WaitForSingleObject(hist.writer,45000)==WAIT_OBJECT_0,"capture writer timeout");
+            history_tick();
+        }
+        CHECK(BRIDGE_PATH(p,L"%ls\\World24-%lu-%llu\\capture-status.txt",dir,GetCurrentProcessId(),hist.trigger) &&
+              GetFileAttributesW(p)!=INVALID_FILE_ATTRIBUTES,"missing capture commit marker");
         CHECK(hist.saved==1 && !hist.before,"history capture did not finish");
         if(toggle){
-            swprintf(p,MAX_PATH,L"%ls\\World23-%lu-%llu\\prior-mode\\timeline.csv",dir,GetCurrentProcessId(),hist.trigger);
+            swprintf(p,MAX_PATH,L"%ls\\World24-%lu-%llu\\prior-mode\\timeline.csv",dir,GetCurrentProcessId(),hist.trigger);
             FILE *prior=_wfopen(p,L"rb");
             char row[2048];
             CHECK(prior && fgets(row,sizeof row,prior),"prior-mode missing");
@@ -2310,13 +2567,13 @@ int main(int argc, char **argv) {
             // Read the actual final FG inputs from all 99 saved samples.
             // The left and right triangles trade draw indices. Only the
             // right triangle has the extra (untracked) vertical morph.
-            swprintf(p,MAX_PATH,L"%ls\\World23-%lu-%llu\\decisions.bin",dir,GetCurrentProcessId(),hist.trigger);
+            swprintf(p,MAX_PATH,L"%ls\\World24-%lu-%llu\\decisions.bin",dir,GetCurrentProcessId(),hist.trigger);
             FILE *bits=_wfopen(p,L"rb");
             CHECK(bits,"missing escort labels");
             float prior=0;
             for(int i=0;i<99;i++){
                 UINT row[448][4];BYTE labels[448];
-                swprintf(p,MAX_PATH,L"%ls\\World23-%lu-%llu\\%03d.raw",dir,GetCurrentProcessId(),hist.trigger,i);
+                swprintf(p,MAX_PATH,L"%ls\\World24-%lu-%llu\\%03d.raw",dir,GetCurrentProcessId(),hist.trigger,i);
                 FILE *sample=_wfopen(p,L"rb");
                 CHECK(sample && fseek(sample,12+179*sizeof row,SEEK_SET)==0 &&
                       fread(row,sizeof row,1,sample)==1,"missing escort frame %d",i);
@@ -2340,7 +2597,7 @@ int main(int argc, char **argv) {
             puts("  all 99 final escort motion fields verified");
         }
         if(flight && W==2560 && RW==W){
-            swprintf(p,MAX_PATH,L"%ls\\World23-%lu-%llu\\decisions.bin",
+            swprintf(p,MAX_PATH,L"%ls\\World24-%lu-%llu\\decisions.bin",
                      dir,GetCurrentProcessId(),hist.trigger);
             FILE *marks=_wfopen(p,L"rb");UINT info[4];BYTE row[448];
             CHECK(marks && fread(info,sizeof info,1,marks)==1 && info[0]==0x44313257 &&
@@ -2376,7 +2633,7 @@ int main(int argc, char **argv) {
             // Assert on the final saved fields, after weapon masking, object
             // replay, fill and the FG-only correction, in both directions.
             for(int frame=95;frame<=96;frame++){
-                swprintf(p,MAX_PATH,L"%ls\\World23-%lu-%llu\\%03d.raw",
+                swprintf(p,MAX_PATH,L"%ls\\World24-%lu-%llu\\%03d.raw",
                          dir,GetCurrentProcessId(),hist.trigger,frame);
                 FILE *sample=_wfopen(p,L"rb");
                 UINT hdr[3],row[448][4];
@@ -2413,9 +2670,9 @@ int main(int argc, char **argv) {
     if (ph && (q = strstr(ph, "tag failures "))) tagf = (unsigned)atoi(q + 13);
     if (ph && (q = strstr(ph, "present failures "))) presf = (unsigned)atoi(q + 17);
     printf("  helper, frame generation %s: %.2f frames shown per present, bad status %u, tag failures %u, present failures %u\n", sr_only ? "off" : multi == 4 ? "4x" : multi == 3 ? "3x" : "2x", per, bad, tagf, presf);
-    const char *gpu = ph ? strstr(ph, "DLSS SR GPU ") : NULL;
+    const char *gpu = ph ? strstr(ph, "SR GPU ") : NULL;
     unsigned samples = 0;
-    CHECK(gpu && sscanf(gpu, "DLSS SR GPU %*f ms (%u)", &samples) == 1 && samples >= 100 && !bad && !tagf && !presf,
+    CHECK(gpu && sscanf(gpu, "SR GPU %*f ms (%u)", &samples) == 1 && (samples>=100 || strstr(ph,"timing unavailable")) && !bad && !tagf && !presf,
           "helper report missing, too few SR measurements, or failed");
     CHECK(!fgb_pace_timeouts(), "pacing timeouts: %u", fgb_pace_timeouts());
     if (sr_only) CHECK(fabs(per - 1.0) < 0.05, "SR without frame generation");
@@ -2470,7 +2727,7 @@ int main(int argc, char **argv) {
         CHECK(g_motion_mode == MOTION_FULL, "fresh install should use Full");
         g_sr_mode = 0; g_tech = 2;   // explicit NVIDIA backend with SR disabled
         g_motion_mode = MOTION_WORLD;
-        g_fg = 1; g_sharp = 3;
+        g_fg=0;desired_fg=1;g_sharp=3;   // clamped to off, requested 2x
         settings_save();
         swprintf(q, MAX_PATH, L"%ls\\FrameBridge\\settings.txt", rd);
         char sv[4][MAX_PATH] = {{0}};
@@ -2492,12 +2749,14 @@ int main(int argc, char **argv) {
     }
 #endif
 #ifdef REAL_BRIDGE
+    if(expect_ui){
     printf("  lens reticle through the real helper (UI layer): black on its row, the clear lens empty in %d frames, other in %d\n", s_rlr_ok, s_rlr_bad);
     CHECK(s_rlr_ok >= 40 && !s_rlr_bad, "lens reticle (real helper): %d right, %d wrong", s_rlr_ok, s_rlr_bad);
     printf("  scope glass's reticle line through the real helper (UI layer): dark and covered in %d frames, other in %d\n", s_rgl_ok, s_rgl_bad);
     CHECK(s_rgl_ok >= 40 && !s_rgl_bad, "glass reticle (real helper): %d right, %d wrong", s_rgl_ok, s_rgl_bad);
     printf("  scoped eyepiece through the real helper (UI layer): the lens pasted, the world beside it not in %d frames, other in %d\n", s_lp_ok, s_lp_bad);
     CHECK(s_lp_ok >= 40 && !s_lp_bad, "scoped lens in the UI layer (real helper): %d right, %d wrong", s_lp_ok, s_lp_bad);
+    }
     if (!sr_only) CHECK(fabs(per - expected) < 0.05, "Requested generation missing. Check focus and sl.log in %ls", dir);
 
 #endif

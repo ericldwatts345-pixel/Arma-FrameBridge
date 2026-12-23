@@ -181,6 +181,7 @@ static void contact_test(void){
 
 static void separation_test(void){
     CHECK(compose_init() && sweep_init());
+    need.statistics=1;CHECK(compose_stats());need.statistics=0;
     ID3D11Texture2D *depthRead=create(DXGI_FORMAT_R32_FLOAT,0);
     const int sample=W*(H/2)+W/2;
     frame[2]=-10;frame[3]=10;
@@ -360,10 +361,12 @@ static void distant_test(void){
         int at=cases[i];
         reconstructed[4*at]=190;reconstructed[4*at+1]=191;reconstructed[4*at+2]=178;
     }
-    upload_local(1);
+    unsigned before=rider.omitted;
+    verified_near=g_n+1;upload_local(1);
     for(int i=0;i<N;i++)old[i]=.72f*.988f+.011f;
     old[prior+32]=old[prior+64+1]=.9f*.988f+.011f;
-    upload_local(0);motion_label(bits,tmp);
+    verified_near=g_n+1;upload_local(0);motion_label(bits,tmp);
+    CHECK(rider.omitted==before+2 && !rider.colorReady && rider_labels());
     CHECK((bits[p]&16) && (bits[border]&16) && (bits[glass]&16));
     CHECK(!(bits[open]&16) && !(bits[mixed]&16) && !(bits[dynamic]&16));
     upload(gun,layer,16);
@@ -379,7 +382,7 @@ static void distant_test(void){
     upload(g_ui,reconstructed,4);upload(g_final,rawColor,4);
     upload(g_srout[g_n&1],rawColor,4);
     compose_frame(g_srout_srv[g_n&1]);
-    upload_local(0);upload(g_srout[g_n&1],rawColor,4);
+    upload_local(0);CHECK(rider.colorReady);upload(g_srout[g_n&1],rawColor,4);
     compose_frame(g_srout_srv[g_n&1]);
     readback(g_mv,staging,vel,8);
     CHECK(fabsf(vel[2*border]-W*.09f)<.01 && !vel[2*dynamic]);

@@ -1,5 +1,6 @@
 /* End-to-end D3D11 tests of the World foreground and exposure passes.
    No game, swapchain, downloads or game images required. */
+#include "test_driver.h"
 #include "../fgbridge.c"
 #include <stdarg.h>
 #define CHECK(x) do{if(!(x)){printf("FAILED line %d: %s\n",__LINE__,#x);exit(1);}}while(0)
@@ -44,7 +45,7 @@ static ID3D11ComputeShader *shader(const char *source) {
     ID3D10Blob_Release(code);return cs;
 }
 static void init(void) {
-    OK(D3D11CreateDevice(NULL,D3D_DRIVER_TYPE_HARDWARE,NULL,0,NULL,0,D3D11_SDK_VERSION,&g_dev,NULL,&g_ctx));
+    OK(D3D11CreateDevice(NULL,TEST_DRIVER,NULL,0,NULL,0,D3D11_SDK_VERSION,&g_dev,NULL,&g_ctx));
     compiler=(pD3DCompile)(void*)GetProcAddress(LoadLibraryExA("d3dcompiler_47.dll",NULL,LOAD_LIBRARY_SEARCH_SYSTEM32),"D3DCompile");
     CHECK(compiler);
     g_log=report;g_w=g_rw=W;g_h=g_rh=H;g_n=10;g_world_filter=1;
@@ -83,7 +84,7 @@ static void project(void) {
 static void overlay(void) {
     upload(gun,layer,16);
     fgb_gun_layer(gunView,g_dcopy_srv,gunView,g_dcopy_srv);
-    gun_glass_fill(W,H);
+    scene_color((ID3D11Resource*)g_hud,W,H,0,0);
     readback(g_mv,staging,vel,8);
 }
 static float shapeZ(int x,int y) {
@@ -201,6 +202,10 @@ static void sky_test(void) {
     puts("Exposed sky transport, edges, expiry, cuts, gaps and reset passed");
 }
 #include "instance_test.h"
+#if defined(OM_PROFILE) || defined(GLASS_PROFILE)
+#include "classify_profile.h"
+#endif
+#include "glass_fixture.h"
 static void phase_test(void){
     // Calibrate only against the reconstructed image. A matching texture in
     // the input, an isolated grating, or no clear sky must veto the response.
@@ -301,14 +306,95 @@ static void camera_entry_test(void) {
     CloseHandle(g_helper);g_helper=NULL;g_sh=NULL;g_live=0;
     puts("Production R24 camera and hand dispatch, state restore and reset passed");
 }
+// Use an actual full-sized bound writable destination. The game bridge
+// harness usually has no DSV at this point, so it cannot test this mapping.
+static void depth_resample_test(UINT w,UINT h,UINT rw,UINT rh){
+    size_t count=(size_t)rw*rh;
+    float *src=malloc(count*sizeof(float));
+    CHECK(src);
+    for(size_t i=0;i<count;i++)src[i]=(float)(1+(i%65534))/65536.f;
+    D3D11_TEXTURE2D_DESC d={rw,rh,1,1,DXGI_FORMAT_R32_FLOAT,{1,0},D3D11_USAGE_DEFAULT,D3D11_BIND_SHADER_RESOURCE,0,0};
+    ID3D11Texture2D *source=NULL,*out=NULL,*st=NULL;
+    D3D11_SUBRESOURCE_DATA init={src,4*rw,0};
+    OK(ID3D11Device_CreateTexture2D(g_dev,&d,&init,&source));
+    FGB_DROP(g_dcopy_srv);
+    OK(ID3D11Device_CreateShaderResourceView(g_dev,RES(source),NULL,&g_dcopy_srv));
+    d.Format=DXGI_FORMAT_R32_TYPELESS;d.Width=w;d.Height=h;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    OK(ID3D11Device_CreateTexture2D(g_dev,&d,NULL,&out));
+    d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    OK(ID3D11Device_CreateTexture2D(g_dev,&d,NULL,&st));
+    D3D11_DEPTH_STENCIL_VIEW_DESC vd={DXGI_FORMAT_D32_FLOAT,D3D11_DSV_DIMENSION_TEXTURE2D,0,{0}};
+    ID3D11DepthStencilView *write=NULL,*readonly=NULL;
+    OK(ID3D11Device_CreateDepthStencilView(g_dev,RES(out),&vd,&write));
+    vd.Flags=D3D11_DSV_READ_ONLY_DEPTH;
+    OK(ID3D11Device_CreateDepthStencilView(g_dev,RES(out),&vd,&readonly));
+    g_w=w;g_h=h;g_dw=g_rw=rw;g_dh=g_rh=rh;g_mv_frame=++g_n;
+    invalid_depth_frame=~0u;
+    unsigned before=g_up_frames;
+    D3D11_VIEWPORT vp={0,0,(float)w,(float)h,0,1};
+    ID3D11DeviceContext_RSSetViewports(g_ctx,1,&vp);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx,0,NULL,NULL);
+    depth_upscale();CHECK(g_up_frames==before);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx,0,NULL,readonly);
+    depth_upscale();CHECK(g_up_frames==before);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx,0,NULL,write);
+    invalid_depth_frame=g_n;depth_upscale();CHECK(g_up_frames==before);
+    invalid_depth_frame=~0u;
+    vp.Width--;ID3D11DeviceContext_RSSetViewports(g_ctx,1,&vp);
+    depth_upscale();CHECK(g_up_frames==before);
+    vp.Width++;ID3D11DeviceContext_RSSetViewports(g_ctx,1,&vp);
+    ID3D11DeviceContext_ClearDepthStencilView(g_ctx,write,D3D11_CLEAR_DEPTH,0,0);
+    depth_upscale();CHECK(g_up_frames==before+1);
+    ID3D11DepthStencilView *check=NULL;
+    ID3D11DeviceContext_OMGetRenderTargets(g_ctx,0,NULL,&check);
+    CHECK(check==write);FGB_DROP(check);
+    ID3D11DeviceContext_OMSetRenderTargets(g_ctx,0,NULL,NULL);
+    ID3D11DeviceContext_CopyResource(g_ctx,RES(st),RES(out));
+    D3D11_MAPPED_SUBRESOURCE m;
+    OK(ID3D11DeviceContext_Map(g_ctx,RES(st),0,D3D11_MAP_READ,0,&m));
+    UINT wrong=0;
+    for(UINT y=0;y<h;y++)for(UINT x=0;x<w;x++){
+        float sample=((float*)((BYTE*)m.pData+(size_t)y*m.RowPitch))[x];
+        UINT sx=((2*x+1)*rw)/(2*w),sy=((2*y+1)*rh)/(2*h);
+        if(src[sy*rw+sx]!=sample)wrong++;
+    }
+    ID3D11DeviceContext_Unmap(g_ctx,RES(st),0);
+    printf("Depth %ux%u to %ux%u, %u/%u pixel mismatches\n",rw,rh,w,h,wrong,w*h);
+    CHECK(!wrong);
+    FGB_DROP(readonly);FGB_DROP(write);FGB_DROP(out);FGB_DROP(st);FGB_DROP(source);FGB_DROP(g_dcopy_srv);
+    free(src);
+}
 #include "transport_test.h"
+#include "carried_test.h"
+#include "sequences_test.h"
+#include "frame_path_test.h"
+#include "thin_lines_test.h"
 int main(void){
-    init();shape_test();init_recovery();sky_test();phase_test();records_test();
-    test_coverage_policy();local_test();contact_test();separation_test();crossing_test();distant_test();zoom_test();cabin_test();rotor_test();
-#ifdef WORLD_EMBEDDED
-    CHECK(world_binary_hits==_countof(world_programs));
-    printf("Loaded all %u precompiled World shaders\n",world_binary_hits);
+#ifdef TEST_WIRE
+    init();init_recovery();thin_lines_test();return 0;
 #endif
+#ifdef OM_PROFILE
+    init();profile_classifier();return 0;
+#endif
+#ifdef GLASS_PROFILE
+    init();glass_test();return 0;
+#endif
+    init();shape_test();init_recovery();sky_test();phase_test();thin_lines_test();records_test();
+    test_coverage_policy();local_test();contact_test();separation_test();crossing_test();distant_test();zoom_test();cabin_test();rotor_test();carried_test();sequence_tests();
+#ifdef WORLD_EMBEDDED
+    ProgramCounts fixed=fgb_program_counts();
+    CHECK(fixed.hits>=9 && !fixed.misses);
+    printf("Loaded %ld embedded shader requests without source fallback\n",fixed.hits);
+#endif
+    frame_path_test();readers_test();glass_test();
     invalid_depth_test();camera_entry_test();
+    depth_resample_test(1920,1080,960,540);
+    depth_resample_test(2560,1440,1920,1080);
+    depth_resample_test(1919,1079,1279,719);
+    depth_resample_test(2560,1440,1707,960);
+    depth_resample_test(3440,1440,2293,960);
+    depth_resample_test(3840,2160,2560,1440);
+    depth_resample_test(1920,1080,1536,864);
+
     return 0;
 }
