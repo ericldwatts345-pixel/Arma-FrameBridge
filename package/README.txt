@@ -1,5 +1,5 @@
 Arma 3 upscaling and frame generation
-World 24 | 1.0.1 beta | Local test build | Personal use only
+World 24 | Public release v1.0 | Internal 1.0.1 beta | Personal use only
 
 Install and upgrade
 
@@ -12,7 +12,7 @@ Install and upgrade
 
    The manager checks the package, stages everything in the game folder,
    and checks the files again after activation. It recognizes the local
-   World 23 and 24 pairs by hash and stops for an unknown proxy, a mixed
+   preceding supported and current pairs by hash and stops for an unknown proxy, a mixed
    pair or an unrelated FrameBridge. It keeps your settings.txt and moves
    the old pair, extra files and Workshop metadata into WorldBackups.
    Changes require write access to the game directory. It never replaces
@@ -69,7 +69,7 @@ For another library, use the same folder argument as during installation.
    .\WorldManager.exe uninstall 'D:\SteamLibrary\steamapps\common\Arma 3'
 
 Rollback stages only the known binaries, licensed components and saved
-settings. Other files stay in the backup. A World 23 rollback omits the
+settings. Other files stay in the backup. A rollback to the preceding supported build omits the
 old uninstall script and Workshop marker. It retains the original files
 in the backup. Keep using this package's manager for a future upgrade.
 
