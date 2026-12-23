@@ -2,7 +2,7 @@
 
 ## World 24 · 23 December 2026
 
-Local beta `1.0.1 beta (local World 24)`, Windows file version `1.0.1.24`, bridge protocol `4`, historical Workshop update sequence `2`. There is no new public tag. `FrameBridge/build.json` identifies the exact source revision, proxy and helper hashes. `source.json` identifies the matching source tree.
+Public release `v1.0` contains World 24. Internal binary version `1.0.1 beta (local World 24)`, Windows file version `1.0.1.24`, bridge protocol `4`, historical Workshop update sequence `2`. `FrameBridge/build.json` identifies the exact source revision, proxy and helper hashes. `source.json` identifies the matching source tree.
 
 * The game and helper check queue submission, display and retirement separately. F11 switches can continue presenting game frames during startup. Input returns immediately on shutdown. Abandoned waits, unsupported buffers and partial initialization have explicit fallback paths.
 * Corrected below-native depth mapping, pre-draw HUD depth and stencil handling, deferred buffer ownership, repeated-mesh matching, ordered feedback and settings changes at frame boundaries.
@@ -11,9 +11,9 @@ Local beta `1.0.1 beta (local World 24)`, Windows file version `1.0.1.24`, bridg
 * F11 now separates effective and requested choices. Recording is opt-in and bounded. A completion record, layer counters and producer-indexed benchmark data help distinguish incomplete captures, suspension and estimated displays.
 * Removed the in-game updater. Added a verified package, external manager, reversible backups, source snapshot and independent verification suites. See the [review index](docs/world24-review.md) for individual changes and test boundaries.
 
-## World 23 · local base
+## Earlier development baseline
 
-Local revision `37f55d4aa77ac3fa998cea03598b10181369c63c` added zoom-aware motion, crossing-blade separation and pacing. The supplied review cites [the imported v1.0 tree](https://github.com/ericldwatts345-pixel/Arma3-DLSS/commit/2d14bfbb422ac2042b394bf6fa6f6df2f5b82ec8). Of the 56 local paths checked at that revision, 50 matched by Git blob ID, including all C/C++ sources, headers, tests, original license and binary baselines. Four batch files matched after line ending normalization. The README and ignore list differed. The two histories have different commit IDs.
+Local revision `37f55d4aa77ac3fa998cea03598b10181369c63c` added zoom-aware motion, crossing-blade separation and pacing. The supplied review cites [the original imported source tree](https://github.com/ericldwatts345-pixel/Arma3-DLSS/commit/2d14bfbb422ac2042b394bf6fa6f6df2f5b82ec8). Of the 56 local paths checked at that revision, 50 matched by Git blob ID, including all C/C++ sources, headers, tests, original license and binary baselines. Four batch files matched after line ending normalization. The README and ignore list differed. The two histories have different commit IDs.
 
 ## Upstream and earlier work
 

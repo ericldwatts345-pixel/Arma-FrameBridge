@@ -1,6 +1,6 @@
 # World 24 · Review of all 84 findings
 
-The local World 24 implementation covers the 32 reliability, 35 performance and 17 maintenance items in `World23-full.txt`. Each row points to an implementation or reference and the relevant check. The check column describes evidence or a validation boundary. A code change does not establish that every driver, failure mode or in-game scene has been tested.
+The local World 24 implementation covers the 32 reliability, 35 performance and 17 maintenance items in the original review report. Each row points to an implementation or reference and the relevant check. The check column describes evidence or a validation boundary. A code change does not establish that every driver, failure mode or in-game scene has been tested.
 
 See [test results and remaining limitations](testing.md), [version history](../CHANGELOG.md) and [reproduction instructions](../README.md). The fixtures separate game-side work, vendor submissions and visible presentation. In particular, see Microsoft's [Present status documentation](https://learn.microsoft.com/en-us/windows/win32/api/dxgi/nf-dxgi-idxgiswapchain-present), [fence completion contract](https://learn.microsoft.com/en-us/windows/win32/api/d3d12/nf-d3d12-id3d12fence-getcompletedvalue) and [signature verification API](https://learn.microsoft.com/en-us/windows/win32/api/wintrust/nf-wintrust-winverifytrust).
 
@@ -92,7 +92,7 @@ See [test results and remaining limitations](testing.md), [version history](../C
 | [M5](../tools/bench.py) | Join producer IDs and late measurements, preserve stalls and distinguish measured counts, estimates and suspensions. | Schema 2 fixtures, mixed modes, helper switch and 1,300 ms interval. |
 | [M6](../tests/run.py) | Separate CPU, WARP, hardware, helper and strict release checks. Continue other cases when one fails. | Local suite runs. Remote runners were not used. |
 | [M7](../renderer/retirement.inl) | Separate session, settings, capture, motion, replay and shader ownership. Isolate legacy replay behind a development build. | Stable protocol sizes, shader identity and live route checks. |
-| [M8](../package/transaction.h) | Preserve unknown proxies, user settings and backups. Recover interrupted installation, rollback and removal. | Temporary game-directory fixtures and a World 23 upgrade. |
+| [M8](../package/transaction.h) | Preserve unknown proxies, user settings and backups. Recover interrupted installation, rollback and removal. | Temporary game-directory fixtures and an upgrade from the preceding supported build. |
 | [M9](../tools/check_pair.py) | Verify both PE identities and the whole assembled ZIP. Keep version, wire, source and update identities distinct. | Local checks and a static workflow review. No remote attestation or publication. |
 | [M10](../fgpanel.c) | Share refresh and cap policy. Prefer SDK capability results and retain unknown states across switches. | Simulated 144 Hz, 60 Hz and unknown, rejected NVIDIA features and mixed mode. |
 | [M11](../build_mode.h) | Separate developer controls at compilation and ignore test markers in the player build. | Release bootstrap and both binary marker scans. |
