@@ -20,6 +20,7 @@
 #define dev_getenv(n) ((char *)nullptr)
 #endif
 
+#include "bridge_path.h"
 static ffxFunctions fx;
 static ffxContext sr_ctx, fg_ctx, sc_ctx;
 static IDXGISwapChain4 *fg_sc;
@@ -38,11 +39,11 @@ int ffx_load(const wchar_t *dir, int (*verify)(const wchar_t *path))
                                            L"amd_fidelityfx_framegeneration_dx12.dll" };
     wchar_t p[MAX_PATH];
     for (const wchar_t *d : dlls) {
-        swprintf(p, MAX_PATH, L"%ls\\%ls", dir, d);
+        if(!BRIDGE_PATH(p,L"%ls\\%ls",dir,d))return 0;
         if (!verify(p)) { fprintf(stderr, "ffx: %ls missing or its signature check failed\n", p); return 0; }
     }
     // the loader takes the effect DLLs from the exe's folder first, then its own (FSR SDK ffx-api.md "Effect DLL lookup")
-    swprintf(p, MAX_PATH, L"%ls\\%ls", dir, dlls[0]);
+    if(!BRIDGE_PATH(p,L"%ls\\%ls",dir,dlls[0]))return 0;
     HMODULE m = LoadLibraryExW(p, nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m) { fprintf(stderr, "ffx: cannot load %ls (%lu)\n", p, GetLastError()); return 0; }
     ffxLoadFunctions(&fx, m);
@@ -136,10 +137,11 @@ static ffxReturnCode_t fg_dispatch(ffxDispatchDescFrameGeneration *p, void *ctx)
 }
 
 IDXGISwapChain4 *ffx_fg_create(ID3D12Device *dev, ID3D12CommandQueue *queue, IDXGIFactory *fac, HWND hwnd, uint32_t w,
-                                          uint32_t h, DXGI_FORMAT bb_fmt, DXGI_FORMAT hud_fmt, uint32_t buffers)
+                                          uint32_t h, DXGI_FORMAT bb_fmt, DXGI_FORMAT hud_fmt, uint32_t buffers, bool tearing)
 {
     DXGI_SWAP_CHAIN_DESC1 sd = { w, h, bb_fmt, FALSE, { 1, 0 }, DXGI_USAGE_RENDER_TARGET_OUTPUT, buffers, DXGI_SCALING_STRETCH,
                                  DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_ALPHA_MODE_UNSPECIFIED, 0 };
+    if(tearing)sd.Flags|=DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     ffxCreateContextDescFrameGenerationSwapChainVersionDX12 sv{};
     sv.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_FRAMEGENERATIONSWAPCHAIN_VERSION_DX12;
     sv.version = FFX_FRAMEGENERATION_SWAPCHAIN_DX12_VERSION;
