@@ -73,3 +73,5 @@ Automatic Sampling adjustment is restricted to a validated engine layout. Use Ar
 Original foundation and copyright: **JGdaCaesar** — [Arma3UpscalingFramegen](https://github.com/JSa25/Arma3UpscalingFramegen). The repository owner has confirmed that the original author granted permission to redistribute this modification.
 
 The original [license](LICENSE) remains in force. The source is available for inspection and personal builds; it is not open source. This repository does not grant downstream redistribution rights. Vendor components retain their respective licenses. Arma 3 belongs to Bohemia Interactive. This is an unofficial mod.
+
+**World series project direction, modifications, testing and maintenance:** Eric Watts (2026).
