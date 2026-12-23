@@ -1,2 +1,4 @@
 * text=auto eol=lf
+# Batch files stay normalized in the index and use CRLF on checkout.
 *.bat text eol=crlf
+*.cmd text eol=crlf

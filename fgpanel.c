@@ -1,35 +1,26 @@
-// F11 panel for the frame bridge (dev only; AGENT_LOG 101, look AGENT_LOG 104): DLSS Super Resolution mode, frame
-// generation (off / 2x / 3x / 4x), per-object motion vectors, and a readout of the game's and the shown frame rate.
-// Drawn on the CPU into a bitmap only when something on it changes (anti-aliased rounded shapes computed here, text by
-// GDI), uploaded to a texture, and blended over the back buffer at Present while the panel is open (one small quad; with
-// the panel closed nothing is drawn), so frame generation treats it as UI (it is not in the HUD-less image). Clicks are
-// read from the mouse state each Present. The game reads its mouse through DirectInput 8 (empire.retail.dll imports
-// DirectInput8Create; this DLL is its dinput8.dll): while the panel is open and the cursor is over it, the game's mouse
-// device reports no buttons and no wheel.
-// SR modes below native size (Quality, Balanced, Performance, Ultra Performance): the game renders its 3D scene into the
-// top-left of its targets at the preset's size (bridgeprobe.c, AGENT_LOG 103).
-// Arma 3: in play the mouse aims (no cursor) and in menus the game draws its own cursor under the panel, so the panel is
-// also driven by the keyboard: Up / Down pick a row (bronze marker), Left / Right change it. While the panel is open the
-// game's keyboard does not see those keys or the panel key. The mouse: while the panel is open its movement and left
-// button come from the game's own mouse input - Arma 3 reads mouse and keyboard through Raw Input (GetRawInputData,
-// hooked in bridgeprobe.c; DirectInput is only for other devices) - and the game sees none of it (the view does not
-// turn); they move a cursor of the panel's own, drawn over it - in play and in menus alike.
+#include "build_mode.h"
+// Arma 3 F11 panel. Rasterize changed text and controls, upload once,
+// blend the active items over the final back buffer. Input capture is
+// released on focus loss, panel close and permanent bridge fallback.
 #define COBJMACROS
 #include <windows.h>
+#include "bridge_path.h"
+#include "frame_bridge.h"
+#include "settings_panel.h"
 #include "motion_mode.h"
 #include <d3d11.h>
+#include "shader_links.h"
+#include "shader_programs.h"
 #include <d3dcompiler.h>
+#include "shaders/panel.h"
+
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
 
-UINT fgb_render_w(void), fgb_render_h(void);   // fgbridge.c
-unsigned fgb_fg_max(void);
-unsigned fgb_sr_backend(void), fgb_fg_backend(void);   // fgbridge.c: 0 none, 1 NVIDIA, 2 AMD FSR
 #define SR_AMD (fgb_sr_backend() == 2)   // AMD FSR upscaling / frame generation runs: AMD's names, no DLSS-only rows
 #define FG_AMD (fgb_fg_backend() == 2)
 
-typedef struct { void (*sr)(int mode); void (*fg)(int frames); void (*motion)(int mode); void (*cap)(int choice); void (*preset)(int choice); void (*sharp)(int choice); void (*view)(int choice); void (*vsync)(int on); void (*fps)(int on); void (*tech)(int sr, int fg); void (*jtest)(int mode); } FgpApply;
 
 static ID3D11Device *p_dev;
 static ID3D11DeviceContext *p_ctx;
@@ -75,22 +66,28 @@ static int p_key = VK_F8, p_dik = 0x42;   // p_dik: its DirectInput key code (th
 static wchar_t p_keyhint[32] = L"F8 to close";
 void fgp_set_key(int vk, const wchar_t *name) {
     p_key = vk; p_dik = (int)MapVirtualKeyW((UINT)vk, MAPVK_VK_TO_VSC);
-    _snwprintf(p_keyhint, 32, L"%ls to close", name); p_dirty = 1;
+    BRIDGE_PATH(p_keyhint,L"%ls to close", name); p_dirty = 1;
 }
 void fgp_set_fps_counter(int corner) { p_fpson = corner >= 0 && corner < 5 ? corner : 0; p_dirty = p_cdirty = 1; }
+static int p_motion_fallback;
+void fgp_motion_state(int mode,int fallback){
+    p_motion=mode;p_motion_fallback=fallback;p_dirty=1;
+}
 void fgp_set_fg(int fg) { p_fg = fg; p_dirty = 1; }   // after an F11 switch: what the new helper allows
 static int p_tsr, p_tfg;   // the picked upscaler / frame generation (rows 9 / 10): 0 NVIDIA DLSS, 1 AMD FSR; from the next start
 void fgp_set_tech(int sr, int fg) { p_tsr = sr; p_tfg = fg; p_dirty = 1; }
 static int p_drop = -1;   // the open drop-down list (its row), -1 none
-void fgb_gpu_caps(int *dlss_sr, int *dlss_fg);   // fgbridge.c
-const wchar_t *fgb_gpu_name(void);
-static unsigned p_hz;   // the refresh rate of the game's screen (read once, fgp_frame)
+static unsigned p_hz;   // refreshed by the same display query as the frame cap
 static int p_jtest;                // dev: what DLSS is told of the jitter (0 the frame's, 1 none, 2 / 3 x / y reversed, 4 / 5 the previous / next frame's)
 static const wchar_t *const jtest_names[6] = {L"Normal", L"Tell 0", L"Flip X", L"Flip Y", L"Prev", L"Next"};
 static int p_sr_n = 6;             // the Super Resolution choices offered (the rest greyed out)
 static unsigned p_sr_mask = 0x3F;  // Arma 3: the modes that take a click (bit k = mode k; fgp_set_sr_mask)
 void fgp_set_sr_choices(int n) { p_sr_n = n; p_dirty = 1; }
-static int p_view;                 // Debug View (row 6, test builds: shown when p_apply.view is set): 0 off, 1 no mip bias, 2 no bloom fix
+static int p_record,p_warm;
+void fgp_record(int enabled,int warm){
+    if(p_record!=enabled || p_warm!=warm)p_dirty=1;
+    p_record=enabled;p_warm=warm;
+}
 
 typedef struct { RECT r; int row, value, enabled; } Btn;
 static Btn p_btn[64];
@@ -105,7 +102,30 @@ static float p_vx, p_vy;                   // the panel's cursor (back-buffer pi
 static ID3D11Texture2D *p_ctex;            // the cursor's picture
 static ID3D11ShaderResourceView *p_csrv;
 static int p_cw;                           // its size (square)
-static int p_raw;                          // the game's mouse seen through Raw Input
+static int p_raw;
+static volatile LONG input_disabled;
+static int p_effective_sr,p_wanted_sr,p_wanted_fg;
+void fgp_requested(int sr,int fg){
+    if(p_wanted_sr!=sr || p_wanted_fg!=fg)p_dirty=1;
+    p_wanted_sr=sr;p_wanted_fg=fg;
+}
+static SHORT key_prev,lb_prev;
+void fgp_deactivate(void){
+    // Unblock both hooks before any potentially slow device/process work.
+    InterlockedExchange(&input_disabled,1);
+    p_block=p_open=p_ok=0;
+    p_drop=p_hover=-1;p_nbtn=p_krow=0;
+    key_prev=lb_prev=0;
+    p_vx=p_vy=-1;
+    InterlockedExchange(&p_dx,0);InterlockedExchange(&p_dy,0);InterlockedExchange(&p_dbtn,0);
+}
+void fgp_set_effective(int sr){
+    if(p_effective_sr!=sr){p_effective_sr=sr;p_dirty=1;}
+}
+void fgp_set_refresh(unsigned hz){
+    if(p_hz!=hz){p_hz=hz;p_dirty=1;}
+}
+                          // the game's mouse seen through Raw Input
 static int is_panel_key(DWORD dik) { return dik == 0xC8 || dik == 0xD0 || dik == 0xCB || dik == 0xCD || dik == (DWORD)p_dik; }   // arrows, the panel key
 static HRESULT(STDMETHODCALLTYPE *r_cdev)(void *, const GUID *, void **, void *);
 static HRESULT(STDMETHODCALLTYPE *r_state)(void *, DWORD, void *);
@@ -122,7 +142,7 @@ static void patch(void **slot, void *to, void **old) {
 }
 static HRESULT STDMETHODCALLTYPE w_state(void *d, DWORD cb, void *data) {   // GetDeviceState: DIMOUSESTATE(2)
     HRESULT hr = r_state(d, cb, data);
-    if (SUCCEEDED(hr) && d == p_mouse && p_block && data && cb >= 16) {
+    if (SUCCEEDED(hr) && !input_disabled && d == p_mouse && p_block && data && cb >= 16) {
         LONG *m = data;   // DIMOUSESTATE(2): lX, lY, lZ, then the buttons
         InterlockedExchangeAdd(&p_dx, m[0]);
         InterlockedExchangeAdd(&p_dy, m[1]);
@@ -130,7 +150,7 @@ static HRESULT STDMETHODCALLTYPE w_state(void *d, DWORD cb, void *data) {   // G
         m[0] = m[1] = m[2] = 0;
         memset((unsigned char *)data + 12, 0, cb - 12);   // rgbButtons
     }
-    if (SUCCEEDED(hr) && d == p_kbd && p_open && data && cb >= 256) {   // keyboard state: 256 key bytes
+    if (SUCCEEDED(hr) && !input_disabled && d == p_kbd && p_open && data && cb >= 256) {   // keyboard state: 256 key bytes
         static const unsigned char keys[4] = {0xC8, 0xD0, 0xCB, 0xCD};
         for (int i = 0; i < 4; i++) ((unsigned char *)data)[keys[i]] = 0;
         ((unsigned char *)data)[p_dik & 255] = 0;
@@ -139,7 +159,7 @@ static HRESULT STDMETHODCALLTYPE w_state(void *d, DWORD cb, void *data) {   // G
 }
 static HRESULT STDMETHODCALLTYPE w_data(void *d, DWORD cbo, void *rg, DWORD *n, DWORD fl) {   // GetDeviceData (buffered)
     HRESULT hr = r_data(d, cbo, rg, n, fl);
-    if (SUCCEEDED(hr) && d == p_kbd && p_open && rg && n && cbo >= 8) {   // buffered keys: the panel's dropped
+    if (SUCCEEDED(hr) && !input_disabled && d == p_kbd && p_open && rg && n && cbo >= 8) {   // buffered keys: the panel's dropped
         DWORD k = 0;
         for (DWORD i = 0; i < *n; i++) {
             const unsigned char *e = (const unsigned char *)rg + i * cbo;
@@ -149,7 +169,7 @@ static HRESULT STDMETHODCALLTYPE w_data(void *d, DWORD cbo, void *rg, DWORD *n, 
         }
         *n = k;
     }
-    if (SUCCEEDED(hr) && d == p_mouse && p_block && rg && n && cbo >= 8) {
+    if (SUCCEEDED(hr) && !input_disabled && d == p_mouse && p_block && rg && n && cbo >= 8) {
         DWORD k = 0;
         for (DWORD i = 0; i < *n; i++) {
             const unsigned char *e = (const unsigned char *)rg + i * cbo;
@@ -262,8 +282,8 @@ static const wchar_t *const cap_names[5] = {L"Off", L"Auto", L"60", L"90", L"120
 static const wchar_t *const preset_names[5] = {L"Default", L"J", L"K", L"L", L"M"};
 static const wchar_t *const sharp_names[4] = {L"Off", L"Low", L"Medium", L"High"};
 static const wchar_t *const vsync_names[2] = {L"Off", L"On"};
-#define VIEW_N 4   // Rome 2's Debug View (profiling builds set p_apply.view)
-static const wchar_t *const view_names[VIEW_N] = {L"Off", L"No mip bias", L"No jitter", L"Motion"};
+#define RECORD_N 2
+static const wchar_t *const record_names[RECORD_N]={L"Off",L"On"};
 // the frame cap (row 3): the choice (0 off, 1 auto, 2.. 60 / 90 / 120) and the rendered-frame cap in effect (0 none)
 static int p_cap = 1;
 static unsigned p_cap_fps;
@@ -303,7 +323,7 @@ static void drop_list(void) {
 static const wchar_t *const fps_names[5] = {L"Off", L"Top left", L"Top right", L"Bottom left", L"Bottom right"};
 static const wchar_t *const tsr_names[2] = {L"NVIDIA DLSS", L"AMD FSR"};
 static const wchar_t *const tfg_names[2] = {L"NVIDIA DLSS Frame Generation", L"AMD FSR Frame Generation"};
-// what this PC should use (always shown; the Defaults button sets it), from the GPU, the screen size and its refresh rate:
+// what this PC should use (always shown; the Auto setup button sets it), from the GPU, the screen size and its refresh rate:
 // NVIDIA's parts where the GPU has them, AMD FSR for the rest; Attila is mostly limited by the CPU, so a strong GPU gets the
 // best image (DLAA / Native AA up to 1440p, Quality at 4K) and a weaker one more upscaling; frame generation 2x, never more
 // (user 2026-11-02: 3x / 4x stay the player's choice); preset NVIDIA's default, sharpness Medium (Arma: DLSS_LOG 41), V-Sync On
@@ -325,11 +345,11 @@ static Rec recommended(void) {
     int dsr, dfg;
     fgb_gpu_caps(&dsr, &dfg);
     Rec r;
-    r.sr_amd = !dsr; r.fg_amd = !(dsr && dfg);
+    r.sr_amd = dsr<=0; r.fg_amd = dsr<=0 || dfg<=0;
     int c = gpu_class();
     r.sr = p_bh >= 2000 ? 4 - c : p_bh >= 1300 ? (c == 2 ? 1 : 3 - c) : (c ? 1 : 2);   // 4K: Quality / Balanced / Performance
     while (r.sr > 1 && !(p_sr_mask >> r.sr & 1)) r.sr--;   // Arma 3: Balanced -> Quality, Ultra Performance -> Performance
-    r.fg = 1;   // 2x
+    r.fg = fgb_fg_max()>0;
     return r;
 }
 static void redraw(void) {
@@ -353,11 +373,11 @@ static void redraw(void) {
     text(SR_AMD ? L"AMD FSR" : FG_AMD ? L"DLSS + AMD FSR" : L"DLSS", p_title, C_TEXT, (int)x0, (int)y, (int)(x0 + (FG_AMD ? 300 : 200) * u), (int)(y + 36 * u), DT_LEFT);
     text(p_keyhint, p_tiny, C_DIM, (int)(x1 - 98 * u), (int)y, (int)x1, (int)(y + 36 * u), DT_RIGHT);
     text(L"Arrow keys to change", p_tiny, C_DIM, (int)(x0 + 320 * u), (int)y, (int)(x1 - 210 * u), (int)(y + 36 * u), DT_RIGHT);
-    {   // Defaults: everything back to the recommendation below (the frame-rate counter stays as it is)
+    {   // Auto setup: everything back to the recommendation below (the frame-rate counter stays as it is)
         float bx0 = x1 - 200 * u, bx1 = x1 - 100 * u, by0 = y + 5 * u, by1 = y + 31 * u;
         int hot = p_nbtn == p_hover;
         fill_rr(bx0, by0, bx1, by1, 3 * u, hot ? C_HOVER : C_TRACK, 1);
-        text(L"Defaults", p_small, hot ? C_TEXT : C_DIM, (int)bx0, (int)by0, (int)bx1, (int)by1, DT_CENTER);
+        text(L"Auto setup", p_small, hot ? C_TEXT : C_DIM, (int)bx0, (int)by0, (int)bx1, (int)by1, DT_CENTER);
         add_btn(bx0, by0, bx1, by1, 20, 0, 1);
     }
     y += 44 * u;
@@ -365,51 +385,55 @@ static void redraw(void) {
     y += 18 * u;
     // the settings: name and what it does now on the left, the choices on the right
     wchar_t cap[12][64];
-    _snwprintf(cap[0], 64, SR_AMD ? L"AMD FSR, render %u \x00d7 %u (Sampling %.0f%%)" : L"Render %u \x00d7 %u (Arma's Sampling %.0f%%)",
+    BRIDGE_PATH(cap[0],SR_AMD ? L"AMD FSR, render %u \x00d7 %u (Sampling %.0f%%)" : L"Render %u \x00d7 %u (Arma's Sampling %.0f%%)",
                fgb_render_w(), fgb_render_h(), 100.0f * fgb_render_w() / p_bw);
     unsigned fgmax = fgb_fg_max();   // NVIDIA's rules for this GPU: frame generation on RTX 40 / 50, 3x and 4x on RTX 50
-    if (!fgmax) _snwprintf(cap[1], 64, L"Needs an RTX 40 or 50 series GPU");
+    if (!fgmax) BRIDGE_PATH(cap[1],L"Unavailable on this backend");
+    else if(p_wanted_fg>p_fg && (unsigned)p_wanted_fg>fgmax)
+        BRIDGE_PATH(cap[1],L"Requested %dx, limited to %dx",p_wanted_fg+1,p_fg+1);
     else if (p_game_fps > 0)
-        _snwprintf(cap[1], 64, L"Set %ls   |   Shown / game %.2fx", fg_names[p_fg], p_shown_fps / p_game_fps);
-    else _snwprintf(cap[1], 64, L"Set %ls   |   Measuring...", fg_names[p_fg]);
-    _snwprintf(cap[2], 64, p_motion == -2 ? L"Needs frame generation" : p_motion == -3 ? L"Camera; weapon and optics held still" : p_motion < 0 ? L"Not available this session"
-               : p_motion == MOTION_WORLD ? L"Track world objects, hold weapon still"
+        BRIDGE_PATH(cap[1],FG_AMD?L"Set %ls   |   Estimated %.2fx":L"Set %ls   |   Shown / game %.2fx", fg_names[p_fg], p_shown_fps / p_game_fps);
+    else BRIDGE_PATH(cap[1],L"Set %ls   |   Measuring...", fg_names[p_fg]);
+    BRIDGE_PATH(cap[2],p_motion_fallback ? L"Low memory. Fast active. Retry Full or World." : p_motion == -2 ? L"Needs frame generation" : p_motion == -3 ? L"Camera; weapon and optics held still" : p_motion < 0 ? L"Not available this session"
+               : p_motion == MOTION_WORLD ? L"World, cabin and foreground motion"
                : p_motion == MOTION_FULL ? L"Soldiers, vehicles, weapon and hands" : L"Camera only");   // Arma 3
-    if (p_cap_fps) _snwprintf(cap[3], 64, L"%u rendered, %u shown fps", p_cap_fps, p_cap_fps * (p_fg + 1));
-    else _snwprintf(cap[3], 64, p_cap == 1 ? L"Screen rate with frame generation" : L"No cap");
+    if (p_cap_fps) BRIDGE_PATH(cap[3],L"%u rendered, %u shown fps", p_cap_fps, p_cap_fps * (p_fg + 1));
+    else BRIDGE_PATH(cap[3],p_cap == 1 ? L"Screen rate with frame generation" : L"No cap");
     static const wchar_t *const preset_caps[5] = {L"", L"Less ghosting, more flicker", L"Best image for DLAA / Quality",
                                                   L"Sharpest, the slowest", L"Sharp, faster than L"};
     // Default: NVIDIA's documented preset for the mode (Streamline 2.14.16 reports none in use, and the NVIDIA app's override
     // can change it): DLAA / Quality / Balanced K, Performance M, Ultra Performance L
-    if (SR_AMD) _snwprintf(cap[4], 64, L"NVIDIA DLSS only");
-    else if (!p_presets_ok) _snwprintf(cap[4], 64, L"Update the DLSS add-on for this");
-    else if (!p_sr) _snwprintf(cap[4], 64, L"Needs Super Resolution or DLAA");
-    else if (!p_preset) _snwprintf(cap[4], 64, L"NVIDIA's pick here: %lc", L"-KKKML"[p_sr < 6 ? p_sr : 0]);
-    else _snwprintf(cap[4], 64, L"%ls", preset_caps[p_preset]);
-    if (p_msaa > 1) _snwprintf(cap[5], 64, L"%ux MSAA detected. Try FSAA and PPAA off", p_msaa);
-    else if (SR_AMD) _snwprintf(cap[5], 64, !p_sr ? L"Needs upscaling or Native AA" : p_sharp ? L"Crisper FSR output" : L"FSR output as it is");
-    else _snwprintf(cap[5], 64, !p_sr ? L"Needs Super Resolution or DLAA" : p_sharp ? L"Crisper DLSS output" : L"DLSS output as it is");
-    _snwprintf(cap[6], 64, p_view == 3 ? L"Tracked models, tinted as they move" : p_view == 2 ? L"No sub-pixel jitter"
-               : p_view ? L"Textures without the mip bias" : L"The frame as it is");
-    _snwprintf(cap[11], 64, L"What DLSS is told of the jitter");
-    _snwprintf(cap[7], 64, p_vsync_driver == 2 ? L"Forced On in NVIDIA's settings" : p_vsync_driver == 3 ? L"Forced Off in NVIDIA's settings"
+    if (SR_AMD) BRIDGE_PATH(cap[4],L"NVIDIA DLSS only");
+    else if (!p_presets_ok) BRIDGE_PATH(cap[4],L"Update the DLSS add-on for this");
+    else if (!p_effective_sr) BRIDGE_PATH(cap[4],L"Needs Super Resolution or DLAA");
+    else if(p_sr<1 || p_sr>=6)BRIDGE_PATH(cap[4],L"Custom Sampling");
+    else if (!p_preset) BRIDGE_PATH(cap[4],L"NVIDIA's pick here: %lc", L"-KKKML"[p_sr>0 && p_sr<6?p_sr:0]);
+    else BRIDGE_PATH(cap[4],L"%ls", preset_caps[p_preset]);
+    if (p_msaa > 1) BRIDGE_PATH(cap[5],L"%ux MSAA detected. Try FSAA and PPAA off", p_msaa);
+    else if (SR_AMD) BRIDGE_PATH(cap[5],!p_effective_sr ? L"Needs upscaling or Native AA" : p_sharp ? L"Crisper FSR output" : L"FSR output as it is");
+    else BRIDGE_PATH(cap[5],!p_effective_sr ? L"Needs Super Resolution or DLAA" : p_sharp ? L"Crisper DLSS output" : L"DLSS output as it is");
+    BRIDGE_PATH(cap[6],!p_record?L"Off. Scroll Lock needs history" :
+        p_warm==-1?L"Capture limit reached":p_warm==-2?L"Unavailable. Toggle to retry":
+        p_warm==100?L"Ready. Scroll Lock to save":L"Buffering %d%%",p_warm);
+    BRIDGE_PATH(cap[11],L"What DLSS is told of the jitter");
+    BRIDGE_PATH(cap[7],p_vsync_driver == 2 ? L"Forced On in NVIDIA's settings" : p_vsync_driver == 3 ? L"Forced Off in NVIDIA's settings"
                : p_vsync_driver == 4 ? L"Fast Sync in NVIDIA's settings" : !p_vsync_ok ? L"Update the DLSS add-on for this"
                : p_vsync ? L"No tearing, up to the screen's rate"
                                                                                      : L"No cap, the picture may tear");
     static const wchar_t *const label[12] = {L"Super Resolution", L"Frame Generation", L"Motion Vectors", L"Frame Cap", L"DLSS Preset",
-                                             L"Sharpness", L"Debug View", L"V-Sync", L"FPS Counter", L"Upscaler", L"Frame Gen Tech", L"Jitter Test"};
-    _snwprintf(cap[8], 64, p_fpson ? L"Rendered / shown frames per second" : L"Hidden");
+                                             L"Sharpness", L"Capture History", L"V-Sync", L"FPS Counter", L"Upscaler", L"Frame Gen Tech", L"Jitter Test"};
+    BRIDGE_PATH(cap[8],p_fpson ? L"Rendered / shown frames per second" : L"Hidden");
     int dsr, dfg;
     fgb_gpu_caps(&dsr, &dfg);
     int run_sr = SR_AMD ? 1 : 0, run_fg = FG_AMD ? 1 : 0;
-    _snwprintf(cap[9], 64, p_tsr != run_sr ? L"From the next game start" : dsr ? L"Running now" : L"DLSS needs an NVIDIA RTX GPU");
-    _snwprintf(cap[10], 64, p_tfg != run_fg ? L"From the next game start" : dfg ? L"Running now" : L"DLSS needs an RTX 40 or 50 series GPU");
+    BRIDGE_PATH(cap[9],p_tsr != run_sr ? L"From the next game start" : dsr<0 ? L"NVIDIA support untested" : dsr ? L"Running now" : L"NVIDIA unavailable");
+    BRIDGE_PATH(cap[10],p_tfg != run_fg ? L"From the next game start" : dfg<0 ? L"NVIDIA support untested" : dfg ? L"Running now" : L"NVIDIA FG unavailable");
     // the preset and sharpness right under Super Resolution, V-Sync under Frame Cap (rows keep their ids)
     static const int order[12] = {9, 10, 0, 4, 5, 1, 2, 3, 7, 8, 6, 11};
     const int nrows = 10;
     float lab = x0 + 196 * u, rh = 38 * u;
     p_dl.row = -1;
-    for (int i = 0; i < nrows + (p_apply.view ? 1 + (p_apply.jtest ? 1 : 0) : 0); i++) {
+    for (int i = 0; i < nrows + (p_apply.record ? 1 + (p_apply.jtest ? 1 : 0) : 0); i++) {
         int row = order[i];
         if (row == 4 && SR_AMD) continue;
         float c0 = row && row != 3 && row != 8 && row < 9 ? lab + (x1 - lab) * 0.30f : lab;   // the shorter rows leave their caption more room
@@ -419,18 +443,18 @@ static void redraw(void) {
         if (row == 0) choices(0, c0, y, x1, y + rh, SR_AMD ? sr_names_fsr : sr_names, 6, p_sr, p_sr_n);
         else if (row == 1) choices(1, c0, y, x1, y + rh, fg_names, 4, p_fg, (int)fgmax + 1);
         else if (row == 3) choices(3, c0, y, x1, y + rh, cap_names, 5, p_cap, 5);
-        else if (row == 4) choices(4, c0, y, x1, y + rh, preset_names, 5, p_preset, p_sr && p_presets_ok && !SR_AMD ? 5 : 0);
-        else if (row == 5) choices(5, c0, y, x1, y + rh, sharp_names, 4, p_sharp, p_sr ? 4 : 0);
-        else if (row == 6) choices(6, c0, y, x1, y + rh, view_names, VIEW_N, p_view, p_sr ? VIEW_N : 0);
+        else if (row == 4) choices(4, c0, y, x1, y + rh, preset_names, 5, p_preset, p_effective_sr && p_presets_ok && !SR_AMD ? 5 : 0);
+        else if (row == 5) choices(5, c0, y, x1, y + rh, sharp_names, 4, p_sharp, p_effective_sr ? 4 : 0);
+        else if (row == 6) choices(6, c0, y, x1, y + rh, record_names, RECORD_N, p_record, RECORD_N);
         else if (row == 7) choices(7, c0, y, x1, y + rh, vsync_names, 2, p_vsync, p_vsync_ok && p_vsync_driver < 2 ? 2 : 0);
         else if (row == 8) choices(8, c0, y, x1, y + rh, fps_names, 5, p_fpson, 5);
         else if (row == 9) dropdown(9, c0 + 40 * u, y, x1, y + rh, tsr_names, 2, p_tsr, (dsr ? 1 : 0) | 2);
-        else if (row == 11) choices(11, c0, y, x1, y + rh, jtest_names, 6, p_jtest, p_sr ? 6 : 0);
+        else if (row == 11) choices(11, c0, y, x1, y + rh, jtest_names, 6, p_jtest, p_effective_sr ? 6 : 0);
         else if (row == 10) dropdown(10, c0 + 40 * u, y, x1, y + rh, tfg_names, 2, p_tfg, (dsr && dfg && !p_tsr ? 1 : 0) | 2);
         else {
             choices(2, c0, y, x1, y + rh, mv_names, MOTION_COUNT, p_motion, p_motion >= 0 ? MOTION_COUNT : 0);
             y += rh + 8 * u;   // per-object motion's cost, under its row
-            text(L"Full tracks what moves on its own: soldiers, vehicles, your weapon and hands. Fast uses the camera's motion only.",
+            text(L"World adds foreground and rotor correction. Full tracks objects. Fast uses camera motion only.",
                  p_tiny, C_DIM, (int)x0, (int)y, (int)x1, (int)(y + 18 * u), DT_LEFT | DT_END_ELLIPSIS);
             y += 18 * u - rh - 8 * u;
         }
@@ -442,18 +466,19 @@ static void redraw(void) {
         if (!gs) gs = wcsstr(g, L"RX ");
         if (!gs) gs = wcsstr(g, L"Arc ");
         wchar_t rec[200], hz[16] = L"", mdl[200];
-        if (p_hz) _snwprintf(hz, 16, L", %u Hz", p_hz);
-        _snwprintf(rec, 200, L"Recommended for %ls at %u \x00d7 %u%ls: %ls %ls%ls%ls%ls", gs ? gs : g, p_bw, p_bh, hz,
+        if (p_hz) BRIDGE_PATH(hz,L", %u Hz", p_hz);
+        BRIDGE_PATH(rec,L"Recommended for %.56ls at %u \x00d7 %u%ls: %ls %ls%ls%ls%ls", gs ? gs : g, p_bw, p_bh, hz,
                    r.sr_amd ? L"AMD FSR" : L"NVIDIA DLSS", (r.sr_amd ? sr_names_fsr : sr_names)[r.sr], r.fg ? L", " : L"",
                    !r.fg ? L"" : r.fg_amd ? L"AMD FSR Frame Generation " : L"DLSS Frame Generation ", r.fg ? fg_names[r.fg] : L"");
         // line 2: the settings for the model picked in rows 9 / 10 (AMD FSR upscaling needs each soldier's own motion: its
         // reactive mask marks moving units only from per-object vectors, AGENT_LOG 163 / 171)
         int msr = p_tsr, mfg = p_tfg;
-        if (msr) _snwprintf(mdl, 200, L"With AMD FSR: motion vectors Full, sharpness Medium, V-Sync On");
-        else _snwprintf(mdl, 200, L"With NVIDIA DLSS%ls: preset Default (%lc), motion vectors Full, sharpness Medium, V-Sync On",
+        if (msr) BRIDGE_PATH(mdl,L"With AMD FSR: motion vectors Full, sharpness Medium, V-Sync On");
+        else if(p_sr<=0 || p_sr>=6)BRIDGE_PATH(mdl,p_effective_sr?L"Custom Sampling":L"Super Resolution is off");
+        else BRIDGE_PATH(mdl,L"With NVIDIA DLSS%ls: preset Default (%lc), motion vectors Full, sharpness Medium, V-Sync On",
                         mfg ? L" and AMD FSR Frame Generation" : L"", L"-KKKML"[p_sr > 0 && p_sr < 6 ? p_sr : 2]);
         if (p_tsr != (SR_AMD ? 1 : 0) || p_tfg != (FG_AMD ? 1 : 0))   // a pick waiting for the restart: said instead, louder
-            _snwprintf(rec, 200, L"Restart the game to switch to %ls upscaling with %ls frame generation", p_tsr ? L"AMD FSR" : L"NVIDIA DLSS",
+            BRIDGE_PATH(rec,L"Restart the game to switch to %ls upscaling with %ls frame generation", p_tsr ? L"AMD FSR" : L"NVIDIA DLSS",
                        p_tfg ? L"AMD FSR" : L"NVIDIA DLSS");
         text(rec, p_tiny, C_BRONZE, (int)x0, (int)(y - 8 * u), (int)x1, (int)(y + 14 * u), DT_LEFT | DT_END_ELLIPSIS);
         y += 22 * u;
@@ -465,14 +490,14 @@ static void redraw(void) {
     y += 10 * u;
     // the readout: the game's frame rate and the shown one (with generated frames), and when frame generation runs
     wchar_t v[96];
-    _snwprintf(v, 96, L"Game %.0f fps    Shown %.0f fps", p_game_fps, p_shown_fps);
+    BRIDGE_PATH(v,FG_AMD && p_fg?L"Game %.0f fps    Est. %.0f fps":L"Game %.0f fps    Shown %.0f fps", p_game_fps, p_shown_fps);
     if (p_note) text(p_note, p_small, C_BRONZE, (int)x0, (int)y, (int)x1, (int)(y + 26 * u), DT_LEFT | DT_END_ELLIPSIS);
     else text(v, p_small, C_TEXT, (int)x0, (int)y, (int)(x0 + 300 * u), (int)(y + 26 * u), DT_LEFT);
     if (!p_note) {
         if (p_fg && !FG_AMD && p_shown_fps <= p_game_fps * 1.2)
-            wcscpy(v, L"Frame generation needs the game window in focus");
+            wcscpy(v, L"Check game focus, menus or a paused FG setting");
         else if (p_p99_ms > 0)
-            swprintf(v, _countof(v), L"Game P99 %.1f ms  (120 frames)", p_p99_ms);
+            BRIDGE_PATH(v,L"Game P99 %.1f ms  (120 frames)", p_p99_ms);
         else wcscpy(v, L"Measuring game frame times...");
         text(v, p_tiny, C_DIM, (int)(x0 + 300 * u), (int)y, (int)x1, (int)(y + 26 * u), DT_RIGHT | DT_END_ELLIPSIS);
     }
@@ -494,20 +519,14 @@ static void redraw(void) {
 }
 
 // ---- blending the panel over the back buffer (premultiplied alpha), the game's state put back afterwards ----
-static const char p_src[] =
-    "Texture2D<float4> t : register(t0);\n"
-    "void vs(uint i : SV_VertexID, out float4 p : SV_Position, out float2 uv : UV) {\n"
-    "  uv = float2((i << 1) & 2, i & 2); p = float4(uv * float2(2, -2) + float2(-1, 1), 0, 1); }\n"
-    "float4 ps(float4 p : SV_Position, float2 uv : UV) : SV_Target { uint w, h; t.GetDimensions(w, h); return t.Load(int3(uv * float2(w, h), 0)); }\n";
 static ID3D11VertexShader *p_vs;
 static ID3D11PixelShader *p_ps;
 static ID3D11BlendState *p_blend;
 static ID3D11RasterizerState *p_rs;
 static ID3D11DepthStencilState *p_dss;
-static ID3D11RenderTargetView *p_rtv;
 
 static int pipeline(void) {
-    pD3DCompile comp = (pD3DCompile)(void *)GetProcAddress(LoadLibraryExA("d3dcompiler_47.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32), "D3DCompile");
+    pD3DCompile comp=fgb_compile;
     ID3DBlob *v = NULL, *f = NULL;
     D3D11_BLEND_DESC bd = {0};
     bd.RenderTarget[0].BlendEnable = TRUE;
@@ -542,10 +561,10 @@ static HFONT c_font;
 static ULONGLONG capture_until;
 static wchar_t capture_note[48];
 void fgp_capture_note(int number, int status, int limit) {
-    const wchar_t *format=status==-2 ? L"Low disk space" : status<0 ? L"Capture limit" : !status ? L"Capture failed" :
+    const wchar_t *format=status==-4 ? L"Enable history in F11" : status==-3 ? L"12 GiB capture limit" : status==-2 ? L"Low disk space" : status<0 ? L"Capture limit" : !status ? L"Capture failed" :
                           status==3 ? L"Saving %d / %d" : status==4 ? L"Buffering" :
                           status==1 ? L"Saved %d / %d" : L"Short %d / %d";
-    _snwprintf(capture_note,48,format,number,limit);
+    BRIDGE_PATH(capture_note,format,number,limit);
     capture_until=GetTickCount64()+2200;
     p_cdirty=1;
 }
@@ -569,8 +588,8 @@ static void counter_redraw(void) {
     memset(c_bits, 0, (size_t)c_w * c_h * 4);
     wchar_t s[48];
     if (capture_until) wcscpy(s,capture_note);
-    else if (p_shown_fps > p_game_fps * 1.2) _snwprintf(s, 48, L"%.0f / %.0f fps", p_game_fps, p_shown_fps);   // frame generation runs
-    else _snwprintf(s, 48, L"%.0f fps", p_game_fps);
+    else if (p_shown_fps > p_game_fps * 1.2) BRIDGE_PATH(s,FG_AMD?L"%.0f / ~%.0f fps":L"%.0f / %.0f fps", p_game_fps, p_shown_fps);   // frame generation runs
+    else BRIDGE_PATH(s,L"%.0f fps", p_game_fps);
     RECT r = {(int)(4 * p_u), 0, c_w - (int)(4 * p_u), c_h};
     SetBkMode(c_dc, TRANSPARENT);
     SelectObject(c_dc, c_font);
@@ -595,7 +614,10 @@ static void counter_redraw(void) {
         }
     ID3D11DeviceContext_UpdateSubresource(p_ctx, (ID3D11Resource *)c_tex, 0, NULL, c_rgba, c_w * 4, 0);
 }
-static void blend_panel(ID3D11Resource *bb, ID3D11ShaderResourceView *tex, int tx, int ty, int tw, int th) {
+typedef struct { ID3D11ShaderResourceView *tex; int x,y,w,h; } PanelItem;
+static void blend_panel(ID3D11Resource *bb,const PanelItem *items,unsigned count) {
+    if(!count)return;
+    ID3D11RenderTargetView *p_rtv=NULL;
     ID3D11DeviceContext *c = p_ctx;
     // the back buffer's view for this call only: a view kept between frames holds a reference to the back buffer, and the
     // game's ResizeBuffers on that swapchain would fail while it lives (Attila's ultrareview 2026-11-02)
@@ -611,19 +633,19 @@ static void blend_panel(ID3D11Resource *bb, ID3D11ShaderResourceView *tex, int t
     ID3D11DeviceContext_RSGetViewports(c, &nvp, vp);
     ID3D11DeviceContext_RSGetState(c, &rs);
     ID3D11DeviceContext_OMGetDepthStencilState(c, &dss, &sref);
-    ID3D11DeviceContext_VSGetShader(c, &vs, NULL, NULL);
-    ID3D11DeviceContext_PSGetShader(c, &ps, NULL, NULL);
-    ID3D11DeviceContext_GSGetShader(c, &gs, NULL, NULL);
-    ID3D11DeviceContext_HSGetShader(c, &hs, NULL, NULL);
-    ID3D11DeviceContext_DSGetShader(c, &ds, NULL, NULL);
+    ShaderLinks links;
+    OutputPrefix prefix=save_outputs(c,rtv,1);
+    GET_LINKS(c,VS,vs);
+    GET_LINKS(c,PS,ps);
+    GET_LINKS(c,GS,gs);
+    GET_LINKS(c,HS,hs);
+    GET_LINKS(c,DS,ds);
     ID3D11DeviceContext_IAGetInputLayout(c, &il);
     ID3D11DeviceContext_IAGetPrimitiveTopology(c, &topo);
     ID3D11DeviceContext_PSGetShaderResources(c, 0, 1, &srv);
 
-    D3D11_VIEWPORT pv = {(float)tx, (float)ty, (float)tw, (float)th, 0, 1};
-    ID3D11DeviceContext_OMSetRenderTargets(c, 1, &p_rtv, NULL);
+    ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews(c, 1, &p_rtv, NULL, D3D11_KEEP_UNORDERED_ACCESS_VIEWS,0,NULL,NULL);
     ID3D11DeviceContext_OMSetBlendState(c, p_blend, NULL, 0xffffffff);
-    ID3D11DeviceContext_RSSetViewports(c, 1, &pv);
     ID3D11DeviceContext_RSSetState(c, p_rs);
     ID3D11DeviceContext_OMSetDepthStencilState(c, p_dss, 0);
     ID3D11DeviceContext_VSSetShader(c, p_vs, NULL, 0);
@@ -633,21 +655,27 @@ static void blend_panel(ID3D11Resource *bb, ID3D11ShaderResourceView *tex, int t
     ID3D11DeviceContext_DSSetShader(c, NULL, NULL, 0);
     ID3D11DeviceContext_IASetInputLayout(c, NULL);
     ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11DeviceContext_PSSetShaderResources(c, 0, 1, &tex);
-    ID3D11DeviceContext_Draw(c, 3, 0);
+    for(unsigned i=0;i<count;i++){
+        const PanelItem *q=&items[i];
+        D3D11_VIEWPORT pv={(float)q->x,(float)q->y,(float)q->w,(float)q->h,0,1};
+        ID3D11DeviceContext_RSSetViewports(c,1,&pv);
+        ID3D11DeviceContext_PSSetShaderResources(c,0,1,&q->tex);
+        ID3D11DeviceContext_Draw(c,3,0);
+    }
 
     UINT nrt = 0;
     for (UINT i = 0; i < 8; i++) if (rtv[i]) nrt = i + 1;
-    ID3D11DeviceContext_OMSetRenderTargets(c, nrt, rtv, dsv);
+    ID3D11DeviceContext_OMSetRenderTargetsAndUnorderedAccessViews(c, nrt, rtv, dsv, D3D11_KEEP_UNORDERED_ACCESS_VIEWS,0,NULL,NULL);
     ID3D11DeviceContext_OMSetBlendState(c, bs, bf, mask);
     ID3D11DeviceContext_RSSetViewports(c, nvp, vp);
     ID3D11DeviceContext_RSSetState(c, rs);
     ID3D11DeviceContext_OMSetDepthStencilState(c, dss, sref);
-    ID3D11DeviceContext_VSSetShader(c, vs, NULL, 0);
-    ID3D11DeviceContext_PSSetShader(c, ps, NULL, 0);
-    ID3D11DeviceContext_GSSetShader(c, gs, NULL, 0);
-    ID3D11DeviceContext_HSSetShader(c, hs, NULL, 0);
-    ID3D11DeviceContext_DSSetShader(c, ds, NULL, 0);
+    restore_outputs(c,&prefix);
+    c->lpVtbl->VSSetShader(c,vs,LINKS(vs));DROP_LINKS(vs);
+    c->lpVtbl->PSSetShader(c,ps,LINKS(ps));DROP_LINKS(ps);
+    c->lpVtbl->GSSetShader(c,gs,LINKS(gs));DROP_LINKS(gs);
+    c->lpVtbl->HSSetShader(c,hs,LINKS(hs));DROP_LINKS(hs);
+    c->lpVtbl->DSSetShader(c,ds,LINKS(ds));DROP_LINKS(ds);
     ID3D11DeviceContext_IASetInputLayout(c, il);
     ID3D11DeviceContext_IASetPrimitiveTopology(c, topo);
     ID3D11DeviceContext_PSSetShaderResources(c, 0, 1, &srv);
@@ -701,15 +729,32 @@ static int cursor_make(void) {
     return ok;
 }
 
+void fgp_release(void){
+    fgp_deactivate();
+#define FGB_DROP(p) do{if(p){IUnknown_Release((IUnknown*)(p));(p)=NULL;}}while(0)
+    FGB_DROP(p_csrv);FGB_DROP(p_ctex);FGB_DROP(p_srv);
+    FGB_DROP(p_tex);FGB_DROP(c_srv);FGB_DROP(c_tex);FGB_DROP(p_vs);
+    FGB_DROP(p_ps);FGB_DROP(p_blend);FGB_DROP(p_rs);FGB_DROP(p_dss);
+#undef FGB_DROP
+    if(p_dc){DeleteDC(p_dc);p_dc=NULL;}
+    if(c_dc){DeleteDC(c_dc);c_dc=NULL;}
+#define UNSELECTED(p) do{if(p){DeleteObject(p);(p)=NULL;}}while(0)
+    UNSELECTED(p_bmp);UNSELECTED(c_bmp);UNSELECTED(c_font);
+    UNSELECTED(p_title);UNSELECTED(p_label);UNSELECTED(p_small);UNSELECTED(p_tiny);
+#undef UNSELECTED
+    free(p_rgba);free(p_mask);free(c_rgba);
+    p_rgba=p_mask=c_rgba=p_bits=c_bits=NULL;
+    p_dev=NULL;p_ctx=NULL;
+}
 int fgp_init(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT bw, UINT bh, DXGI_FORMAT fmt, int sr, int fg, int motion, FgpApply apply) {
-    if (fmt != DXGI_FORMAT_R8G8B8A8_UNORM) return 0;   // Attila's back buffer; others not handled
+    if (fmt != DXGI_FORMAT_R8G8B8A8_UNORM) {fgp_release();return 0;}   // Attila's back buffer; others not handled
     p_dev = dev; p_ctx = ctx; p_bw = bw; p_bh = bh; p_sr = sr; p_fg = fg; p_motion = motion; p_apply = apply;
     if (p_fg > (int)fgb_fg_max()) p_fg = (int)fgb_fg_max();   // never show a choice this GPU does not allow as the current one
     float u = p_u = bh / 1080.0f;
     float m = 20 * u;   // room for the shadow around the panel
     p_cx0 = m; p_cy0 = m; p_cx1 = m + 790 * u;
     int extra = 3 + 1 + 2;   // + preset, sharpness, V-Sync, FPS counter, upscaler, frame generation tech
-    p_cy1 = m + (374 + 44 + (extra + (apply.view ? 1 + (apply.jtest ? 1 : 0) : 0)) * 58) * u; p_cr = 3 * u;   // + those rows (+ Debug View), the recommendation lines
+    p_cy1 = m + (374 + 44 + (extra + (apply.record ? 1 + (apply.jtest ? 1 : 0) : 0)) * 58) * u; p_cr = 3 * u;   // + those rows (+ Debug View), the recommendation lines
     p_w = (int)ceilf(p_cx1 + m); p_h = (int)ceilf(p_cy1 + m);
     p_cy1_full = p_cy1;
     p_x = (int)(bw * 0.03f - m); p_y = (int)(bh * 0.08f - m);
@@ -719,21 +764,23 @@ int fgp_init(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT bw, UINT bh, DXGI
     p_dc = CreateCompatibleDC(NULL);
     p_bmp = CreateDIBSection(p_dc, &bi, DIB_RGB_COLORS, (void **)&p_bits, NULL, 0);
     p_rgba = malloc((size_t)p_w * p_h * 4);
-    if (!p_dc || !p_bmp || !p_rgba) return 0;
+    if (!p_dc || !p_bmp || !p_rgba) {fgp_release();return 0;}
     SelectObject(p_dc, p_bmp);
     p_mask = malloc((size_t)p_w * p_h * 3);
-    if (!p_mask) return 0;
+    if (!p_mask) {fgp_release();return 0;}
     make_mask();
     p_title = CreateFontW(-(int)(27 * u), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Palatino Linotype");
     p_label = CreateFontW(-(int)(17 * u), 0, 0, 0, FW_BOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Palatino Linotype");
     p_small = CreateFontW(-(int)(15 * u), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
     p_tiny = CreateFontW(-(int)(13 * u), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, ANTIALIASED_QUALITY, 0, L"Segoe UI");
     D3D11_TEXTURE2D_DESC td = {(UINT)p_w, (UINT)p_h, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0};
-    if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &p_tex)) || !pipeline()) return 0;
+    if (FAILED(ID3D11Device_CreateTexture2D(dev, &td, NULL, &p_tex)) || !pipeline()) {fgp_release();return 0;}
     p_cw = (int)(24 * u + 0.5f);
     p_vx = -1;
     cursor_make();   // without it the panel works by keyboard and with a visible system cursor
+    p_effective_sr=sr>0;fgp_requested(sr,fg);
     p_ok = 1;
+    InterlockedExchange(&input_disabled,0);
     return 1;
 }
 
@@ -758,7 +805,7 @@ static void make_mask(void) {
 
 void fgp_set_note(const wchar_t *note) { p_note = note; p_dirty = 1; }
 void fgp_set_sr_mask(unsigned mask) { p_sr_mask = mask; p_dirty = 1; }
-void fgp_set_sr(int mode) { if (mode != p_sr) { p_sr = mode; p_dirty = 1; } }   // the mode in effect (Arma's Sampling changed)
+void fgp_set_sr(int mode) { if(mode<0 || mode>=6)mode=-1; if (mode != p_sr) { p_sr = mode; p_dirty = 1; } }   // the mode in effect (Arma's Sampling changed)
 
 // The panel's GPU objects made again on another device (a settings change can come with a new D3D11 device; the panel
 // then sits over the frames the mod shows after the bridge, fgbridge.c fallback). bw / bh: that back buffer's size, for
@@ -766,7 +813,7 @@ void fgp_set_sr(int mode) { if (mode != p_sr) { p_sr = mode; p_dirty = 1; } }   
 int fgp_move_device(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT bw, UINT bh) {
     if (!p_dc) return 0;   // never set up
 #define DROP(x) if (x) { (x)->lpVtbl->Release(x); (x) = NULL; }
-    DROP(p_rtv); DROP(p_srv); DROP(p_tex); DROP(p_vs); DROP(p_ps); DROP(p_blend); DROP(p_rs); DROP(p_dss);
+    DROP(p_srv); DROP(p_tex); DROP(p_vs); DROP(p_ps); DROP(p_blend); DROP(p_rs); DROP(p_dss);
     DROP(c_srv); DROP(c_tex);   // the FPS counter's too: counter_redraw makes them on the new device (Attila's ultrareview)
     DROP(p_csrv); DROP(p_ctex);   // and the cursor's
 #undef DROP
@@ -784,16 +831,23 @@ void fgp_set_fps(double game, double shown, double p99_ms) {
     if (game != p_game_fps || shown != p_shown_fps) { p_game_fps = game; p_shown_fps = shown; p_dirty = p_cdirty = 1; }
 }
 
-// the Defaults button: every choice back to the recommendation (as if clicked), the frame-rate counter kept
+// the Auto setup button: every choice back to the recommendation (as if clicked), the frame-rate counter kept
 static void fgp_defaults(void) {
     Rec r = recommended();
     unsigned fgmax = fgb_fg_max();
     int fg = r.fg > (int)fgmax ? (int)fgmax : r.fg, ra = r.sr_amd, fa = r.fg_amd;
 #define SET(var, val, cb) if ((var) != (val)) { (var) = (val); if (p_apply.cb) p_apply.cb(var); }
-    SET(p_sr, r.sr, sr);
-    SET(p_fg, fg, fg);
+    if(p_sr!=r.sr || p_wanted_sr!=r.sr){
+        p_sr=r.sr;
+        if(p_apply.sr)p_apply.sr(r.sr);
+    }
+    if(p_fg!=fg || p_wanted_fg!=fg){
+        p_fg=fg;
+        if(p_apply.fg)p_apply.fg(fg);
+    }
     if (p_motion >= 0) { SET(p_motion, MOTION_FULL, motion); }   // Full (per object) for everyone (AGENT_LOG 179)
     SET(p_cap, 1, cap);
+    if(p_apply.record){SET(p_record,0,record);}
     SET(p_preset, 0, preset);
     SET(p_sharp, 2, sharp);
     if (p_vsync_ok) { SET(p_vsync, 1, vsync); }
@@ -815,24 +869,24 @@ static void choose(int row, int value) {
     }
     if (row == 8 && value != p_fpson) { p_fpson = value; p_cdirty = 1; if (p_apply.fps) p_apply.fps(p_fpson); }   // a corner, or off
     if (row == 20) fgp_defaults();
-    if (row == 0 && value != p_sr) { p_sr = value; if (p_apply.sr) p_apply.sr(p_sr); }
-    if (row == 1 && value != p_fg) { p_fg = value; if (p_apply.fg) p_apply.fg(p_fg); }
-    if (row == 2 && value != p_motion) { p_motion = value; if (p_apply.motion) p_apply.motion(p_motion); }
+    if (row == 0 && (value != p_sr || value != p_wanted_sr)) { p_sr = value; if (p_apply.sr) p_apply.sr(p_sr); }
+    if (row == 1 && (value != p_fg || value != p_wanted_fg)) { p_fg = value; if (p_apply.fg) p_apply.fg(p_fg); }
+    if (row == 2 && (value != p_motion || p_motion_fallback)) { p_motion = value; if (p_apply.motion) p_apply.motion(p_motion); }
     if (row == 3 && value != p_cap) { p_cap = value; if (p_apply.cap) p_apply.cap(p_cap); }
     if (row == 4 && value != p_preset) { p_preset = value; if (p_apply.preset) p_apply.preset(p_preset); }
     if (row == 5 && value != p_sharp) { p_sharp = value; if (p_apply.sharp) p_apply.sharp(p_sharp); }
-    if (row == 6 && value != p_view) { p_view = value; if (p_apply.view) p_apply.view(p_view); }
+    if (row == 6 && value != p_record) { p_record = value; if (p_apply.record) p_apply.record(p_record); }
     if (row == 11 && value != p_jtest) { p_jtest = value; if (p_apply.jtest) p_apply.jtest(p_jtest); }
     if (row == 7 && value != p_vsync) { p_vsync = value; if (p_apply.vsync) p_apply.vsync(p_vsync); }
     p_dirty = 1;
 }
 // what the keyboard sees of a row: its choices (as drawn by redraw), the current one, and which take a pick
 static int row_n(int row) {
-    static const int n[12] = {6, 4, MOTION_COUNT, 5, 5, 4, VIEW_N, 2, 5, 2, 2, 6};
+    static const int n[12] = {6, 4, MOTION_COUNT, 5, 5, 4, RECORD_N, 2, 5, 2, 2, 6};
     return row >= 0 && row < 12 ? n[row] : 0;
 }
 static int row_value(int row) {
-    int v[12] = {p_sr, p_fg, p_motion, p_cap, p_preset, p_sharp, p_view, p_vsync, p_fpson, p_tsr, p_tfg, p_jtest};
+    int v[12] = {p_sr, p_fg, p_motion, p_cap, p_preset, p_sharp, p_record, p_vsync, p_fpson, p_tsr, p_tfg, p_jtest};
     return row >= 0 && row < 12 ? v[row] : 0;
 }
 static int row_enabled(int row, int value) {
@@ -843,20 +897,20 @@ static int row_enabled(int row, int value) {
     case 0: return value < p_sr_n && (p_sr_mask >> value & 1);
     case 1: return value <= (int)fgb_fg_max();
     case 2: return p_motion >= 0;
-    case 4: return p_sr && p_presets_ok && !SR_AMD;
-    case 5: return p_sr != 0;
-    case 6: return p_apply.view && p_sr;
+    case 4: return p_effective_sr && p_presets_ok && !SR_AMD;
+    case 5: return p_effective_sr;
+    case 6: return p_apply.record!=NULL;
     case 7: return p_vsync_ok && p_vsync_driver < 2;
     case 9: return value || dsr;
     case 10: return value || (dsr && dfg && !p_tsr);
-    case 11: return p_apply.jtest && p_sr;
+    case 11: return p_apply.jtest && p_effective_sr;
     default: return 1;
     }
 }
 // the rows top to bottom as redraw shows them (its order), and whether one is on screen
 static const int k_order[12] = {9, 10, 0, 4, 5, 1, 2, 3, 7, 8, 6, 11};
 static int row_shown(int row) {
-    return !(row == 4 && SR_AMD) && !(row == 6 && !p_apply.view) && !(row == 11 && !p_apply.jtest);
+    return !(row == 4 && SR_AMD) && !(row == 6 && !p_apply.record) && !(row == 11 && !p_apply.jtest);
 }
 static int row_takes(int row) {   // the keyboard stops on rows with more than one pick
     int k = 0;
@@ -890,17 +944,24 @@ static void keys(int focus) {
 }
 
 // each Present (main thread), before the frame is handed to the helper: input, then the panel over the back buffer
+void fgp_transition(ID3D11Resource *bb){
+    if(!p_ok)return;
+    p_block=p_open=0;
+    p_drop=p_hover=-1;
+    p_vx=-1;
+    InterlockedExchange(&p_dx,0);InterlockedExchange(&p_dy,0);InterlockedExchange(&p_dbtn,0);
+    static const wchar_t note[]=L"Switching renderer...";
+    if(!capture_until || wcscmp(capture_note,note)){
+        wcscpy(capture_note,note);
+        capture_until=GetTickCount64()+300;
+        counter_redraw();
+    }
+    capture_until=GetTickCount64()+300;
+    if(c_srv)blend_panel(bb,&(PanelItem){c_srv,(int)p_bw-c_w-8,8,c_w,c_h},1);
+}
+
 void fgp_frame(ID3D11Resource *backbuffer, HWND hwnd) {
     if (!p_ok) return;
-    static int hz_read;
-    if (!hz_read) {   // the screen's refresh rate, for the recommendation
-        hz_read = 1;
-        MONITORINFOEXW mi = {.cbSize = sizeof mi};
-        DEVMODEW dm = {.dmSize = sizeof dm};
-        if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), (MONITORINFO *)&mi) &&
-            EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) && dm.dmDisplayFrequency > 1) { p_hz = dm.dmDisplayFrequency; p_dirty = 1; }
-    }
-    static SHORT key_prev, lb_prev;
     int focus = GetForegroundWindow() == hwnd;
     SHORT key = focus ? GetAsyncKeyState(p_key) : 0, lb = focus ? GetAsyncKeyState(VK_LBUTTON) : 0;
     if ((key & 0x8000) && !(key_prev & 0x8000)) { p_open = !p_open; p_dirty = 1; }
@@ -942,19 +1003,23 @@ void fgp_frame(ID3D11Resource *backbuffer, HWND hwnd) {
     lb_prev = lb;
     p_block = p_open && (over || p_mouse || p_raw);   // with the game's mouse ours, the game gets none of it while open
     if (capture_until && GetTickCount64()>=capture_until) { capture_until=0; p_cdirty=1; }
+    PanelItem items[3];unsigned count=0;
     if (capture_until || (p_fpson && p_shown_fps > 0)) {   // also confirm captures with FPS off
         if (p_cdirty || !c_tex) { counter_redraw(); p_cdirty = 0; }
         int left = p_fpson == 1 || p_fpson == 3, top = p_fpson <= 2, mg = (int)(12 * p_u);
         if (capture_until) top=1;
-        if (c_srv) blend_panel(backbuffer, c_srv, left ? mg : (int)p_bw - c_w - mg, top ? mg : (int)p_bh - c_h - mg, c_w, c_h);
+        if(c_srv)items[count++]=(PanelItem){c_srv,left?mg:(int)p_bw-c_w-mg,top?mg:(int)p_bh-c_h-mg,c_w,c_h};
     }
-    if (!p_open) return;
-    if (p_dirty) { redraw(); p_dirty = 0; }
-    blend_panel(backbuffer, p_srv, p_x, p_y, p_w, p_h);
-    if ((p_mouse || p_raw) && p_csrv && p_vx >= 0)   // the panel's cursor (Arma draws none in play)
-        blend_panel(backbuffer, p_csrv, (int)floorf(p_vx), (int)floorf(p_vy), p_cw, p_cw);
+    if(p_open){
+        if(p_dirty){redraw();p_dirty=0;}
+        if(p_srv)items[count++]=(PanelItem){p_srv,p_x,p_y,p_w,p_h};
+        if((p_mouse||p_raw) && p_csrv && p_vx>=0)
+            items[count++]=(PanelItem){p_csrv,(int)floorf(p_vx),(int)floorf(p_vy),p_cw,p_cw};
+    }
+    blend_panel(backbuffer,items,count);
 }
 
+#ifdef FGB_DEV
 // tests (bridgetest): open / choose without a mouse
 void fgp_test_open(int open) { p_open = open; p_dirty = 1; }
 void fgp_test_drop(int row) { p_drop = row; p_dirty = 1; }   // a drop-down list open (bridgetest panel)
@@ -972,10 +1037,12 @@ int fgp_test_button(int row, int value, int *x, int *y) {
     return 0;
 }
 void fgp_test_cursor(float *x, float *y) { *x = p_vx; *y = p_vy; }
+#endif
 // Arma's Raw Input (GetRawInputData, RID_INPUT): while the panel takes the mouse, its relative movement and left button go
 // to the panel's cursor and the game gets none (zeroed); while the panel is open, the arrows and the panel key are blanked
 // for the game (the panel reads them with GetAsyncKeyState)
 void fgp_raw_input(RAWINPUT *ri) {
+    if(input_disabled)return;
     if (ri->header.dwType == RIM_TYPEMOUSE) {
         RAWMOUSE *m = &ri->data.mouse;
         p_raw = 1;
@@ -997,6 +1064,7 @@ void fgp_raw_input(RAWINPUT *ri) {
         }
     }
 }
+#ifdef FGB_DEV
 // the game polling its DirectInput mouse (DIMOUSESTATE2, 20 bytes) with this movement / left button: what the game sees
 static LONG t_dx, t_dy;
 static int t_btn;
@@ -1018,3 +1086,4 @@ void fgp_test_game_mouse(LONG dx, LONG dy, int btn, LONG seen[2], int *seen_btn)
 }
 float fgp_test_scale(void) { return p_u; }
 int fgp_test_enabled(int row, int value) { return row_enabled(row, value); }
+#endif

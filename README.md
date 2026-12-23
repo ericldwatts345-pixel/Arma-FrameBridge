@@ -1,63 +1,75 @@
 # Arma3-DLSS
 
-NVIDIA DLSS and AMD FidelityFX Super Resolution (FSR) upscaling and frame generation for **Arma 3 (Windows x64, Direct3D 11)**.
+NVIDIA DLSS / DLAA, AMD FidelityFX Super Resolution (FSR), and frame generation for Arma 3 on Windows x64.
 
-This is the World 23 modification of JGdaCaesar's Upscaling and Framegen for Arma 3. The repository's first release is tagged **v1.0**; the unchanged binaries identify themselves internally as `1.0.1 beta (local World 23)`.
+**Current source: World 24** · Internal version 1.0.1 beta · Bridge protocol 4
 
-## Download and install
+World 24 is a substantial rework of the renderer bridge, motion reconstruction, presentation lifecycle, diagnostics, and packaging. It builds on JGdaCaesar’s original Arma 3 upscaling and frame generation mod.
 
-Download `Arma3-DLSS-v1.0.zip` from [Releases](../../releases). Do not download GitHub's automatic source archives if you just want to play.
+## Download status
 
-1. Close Arma 3 and back up any existing `dinput8.dll` and `FrameBridge` folder.
-2. Move the old FrameBridge folder out of the game directory to prevent a stale Workshop update marker from replacing this build.
-3. Extract the archive directly into your Arma 3 installation directory beside `arma3_x64.exe`. Preserve the folder structure:
+- **World 24:** source code is available on the main branch. A matching ready-to-install binary package has not yet been attached to a GitHub release.
+- **World 23:** the existing [v1.0 release](../../releases/tag/v1.0) is the older playable package, not World 24.
 
-   ```
-   Arma 3/
-     arma3_x64.exe
-     dinput8.dll
-     FrameBridge/
-       helper64.exe
-       settings.txt
-       README.txt
-       ...runtime DLLs and licenses...
-   ```
+Do not mix World 23 and World 24 DLLs, helpers, or runtime folders. GitHub’s automatic source archives are not installable game packages.
 
-4. Start 64-bit Arma 3 **without BattlEye**. Use singleplayer, the editor, or servers that do not require BattlEye.
-5. Set Sampling to 100%, FSAA and PPAA off in Arma's video options.
-6. Press F11 in-game for settings. The supplied configuration selects World motion, native DLAA, sharpening off and 2x frame generation. Check `arma3dlss.log` for World 23.
+## Features
 
-To uninstall, close the game and use the supplied `FrameBridge/uninstall.bat` or remove this mod's installed DLL and FrameBridge folder; restore your backup if you had a previous version.
+- NVIDIA DLSS upscaling and DLAA, plus AMD FSR upscaling and native AA.
+- NVIDIA and AMD frame generation backends, selected according to hardware and runtime capability.
+- Fast, Full, and World motion reconstruction, including camera, object, foreground, and sky handling.
+- In-game F11 controls for reconstruction, frame generation, motion, sharpening, and pacing.
+- Controlled native fallback, helper recovery, and optional diagnostic captures.
 
-## Features and compatibility
+The game remains Direct3D 11. A proxy captures real rendered frames, depth, and motion information, then hands the reconstructed inputs to a separate Direct3D 12 helper for vendor processing and presentation. Generated frames improve perceived motion smoothness; they do not increase Arma’s simulation rate.
 
-| GPU | Upscaling / native AA | Frame generation |
-| --- | --- | --- |
-| GeForce RTX 50 | DLSS / DLAA | NVIDIA, up to 4x |
-| GeForce RTX 40 | DLSS / DLAA | NVIDIA 2x |
-| GeForce RTX 20 / 30 | DLSS / DLAA | AMD FSR 2x |
-| Other supported DX12 GPUs | AMD FSR | AMD FSR 2x |
+## What changed in World 24
 
-Actual availability depends on hardware, drivers and capability checks. Windows 10/11 x64, a recent GPU driver, and Direct3D 12 support are required. Enable hardware-accelerated GPU scheduling for NVIDIA frame generation.
+| Area | Improvement |
+| --- | --- |
+| Reliability | Checked queue submissions and GPU retirement, bounded helper recovery, safer input restoration, and continuous presentation during normal restarts. |
+| Image quality | Better treatment of cabin gaps, moving foregrounds, thin geometry, sky separation, HUD depth and optics. |
+| Performance | Fewer texture copies, less polling, indexed motion pairing, precompiled fixed shaders, and skipped work when features are inactive. |
+| Settings | Requested and effective settings tracked separately; safer backend switching; explicit Sampling fallback. |
+| Packaging | Verified matching binaries, reversible installation, rollback and removal; in-game Workshop updater removed. |
+| Diagnostics | Optional bounded capture history, producer-indexed benchmarks, and clearer recording completion status. |
 
-The mod bridges Direct3D 11 game rendering to a Direct3D 12 helper, reconstructs camera and object motion, and supports native-resolution AA, Quality and Performance modes, configurable sharpening, frame caps, V-Sync and an FPS counter. Generated frame rates are not the same as game simulation rates or input responsiveness.
+World 24 implements changes addressing 84 reviewed reliability, performance and maintenance findings. See the [full review matrix](docs/world24-review.md) for the implementation evidence and remaining validation limits.
 
-World 23 is a test-derived build with world-depth viewport selection, temporal resets, pose history, foreground/background handling and opt-in diagnostic captures. Artifacts and compatibility issues remain possible.
+## Installation
 
-## Source and development
+If you already have the matching World 24 full package:
 
-- Root C and header files: DirectInput forwarding, D3D11 hooks, motion reconstruction, composition, settings and transport.
-- `helper/`: the D3D12 helper, NVIDIA Streamline integration, AMD FidelityFX integration.
-- `tests/`: synthetic GPU and lifecycle tests.
-- `.github/workflows/build.yml`: inherited build and checksum verification workflow.
-- [Development history and original technical documentation](docs/DEVELOPMENT-HISTORY.md).
-- [Build instructions](docs/BUILD.md).
-- [Release notes](docs/RELEASE-v1.0.md).
+1. Close Arma 3. Extract the package **outside** the game directory.
+2. Run `Verify.cmd`, then `Install.cmd`. Existing settings and recognized backups are preserved.
+3. Launch 64-bit Arma 3 with BattlEye disabled. Use local single-player or the editor; do not use this build on protected servers.
+4. Set Sampling to 100%, FSAA and PPAA off. Press **F11** and check `arma3dlss.log` for World 24.
+5. For a baseline, start with native AA, World motion, 2× frame generation and sharpening off; check the effective backend in F11.
 
-The two custom binaries must be used as a matching pair. The original checksums are retained in the source tree; the ready-to-install ZIP includes a per-file SHA-256 manifest.
+For alternate Steam paths, manual installation, rollback, and removal, follow the [complete installation guide](package/README.txt). The package manager replaces the old updater and installation method.
 
-## License and credits
+## Compatibility and testing
 
-Original foundation: **JGdaCaesar**, Upscaling and Framegen for Arma 3. The original [LICENSE](LICENSE) remains in force; this project is source-available, not open source. Permission to redistribute this modified build was granted by the original author, as confirmed by the repository owner.
+The documented test machine was a GeForce RTX 5070 (12 GB) on Windows, using Arma 3 2.22. Both DLSS and FSR were exercised in synthetic helper tests. Availability depends on GPU, driver, operating system and SDK capability checks; compatibility with other GPU families or game versions is not yet established by those tests.
 
-NVIDIA, AMD and other third-party components remain under their respective licenses included in the release. Arma 3 belongs to Bohemia Interactive. This is an unofficial modification and is not endorsed by Bohemia Interactive, NVIDIA or AMD.
+The repository owner subsequently played World 24 for several hours and reported largely unchanged or improved gameplay quality relative to World 23, including particularly clean helicopter presentation with FSR and frame generation enabled. This is qualitative feedback, not a controlled comparison or measured performance result.
+
+Automatic Sampling adjustment is restricted to a validated engine layout. Use Arma’s manual video settings when F11 reports that automatic adjustment is unavailable.
+
+## Documentation
+
+| Document | Purpose |
+| --- | --- |
+| [Installation and recovery](package/README.txt) | Install, upgrade, rollback, remove, and capture. |
+| [Changelog](CHANGELOG.md) | World 24 changes and upstream lineage. |
+| [Testing and compatibility](docs/testing.md) | Test evidence, limits and reproducible in-game checks. |
+| [84-finding review](docs/world24-review.md) | Detailed implementation and validation status. |
+| [Building from source](docs/BUILD.md) | Compiler, SDKs, tests and packaging. |
+| [Benchmark reference](docs/benchmark.md) | Interpret producer, GPU and display measurements. |
+| [Historical development notes](docs/DEVELOPMENT-HISTORY.md) | Older World builds, retained for reference only. |
+
+## Credits and license
+
+Original foundation and copyright: **JGdaCaesar** — [Arma3UpscalingFramegen](https://github.com/JSa25/Arma3UpscalingFramegen). The repository owner has confirmed that the original author granted permission to redistribute this modification.
+
+The original [license](LICENSE) remains in force. The source is available for inspection and personal builds; it is not open source. This repository does not grant downstream redistribution rights. Vendor components retain their respective licenses. Arma 3 belongs to Bohemia Interactive. This is an unofficial mod.
