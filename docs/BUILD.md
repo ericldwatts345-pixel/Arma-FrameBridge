@@ -16,7 +16,7 @@ python -B tests/run.py gpu
 
 Run commands separately and stop on failure. `build.bat test` builds the proxy and runs the CPU and hardware tests together. WARP is a separate software D3D11 pass. The generator compiles 35 programs with Windows `d3dcompiler_47.dll`. The reference compiler file version is 10.0.26100.10248. Different compiler bytes can affect reproduction. A normal candidate check reports differences for each binary. Strict checking requires both hashes to match. Keep the private release pins intact when investigating a mismatch.
 
-For vendor tests, close the game. These tests display synthetic scenes in foreground test windows. They use the newly built helper. Supply a local trusted World 23 or 24 package for the pinned libraries and license files. The fixture verifies the sources and preserves logs under `build`.
+For vendor tests, close the game. These tests display synthetic scenes in foreground test windows. They use the newly built helper. Supply a local trusted compatible package with the pinned runtime libraries for the pinned libraries and license files. The fixture verifies the sources and preserves logs under `build`.
 
 ```powershell
 .\build_gpu_tests.bat
@@ -31,5 +31,5 @@ python -B tools/package.py verify ..\Rebuilt.zip
 python -B tests/package_test.py --archive ..\Rebuilt.zip
 ```
 
-The source snapshot can be created from a clean local checkout with `python -B tools/source_archive.py build ..\Local-source.zip`. GitHub push and PR checks have read-only access. Manual package validation and isolated release jobs require an explicitly approved revision and distribution permission. Public distribution is disabled by default. See [verification and release boundaries](testing.md#verification-and-release-boundaries).
+The source snapshot can be created from a clean local checkout with `python -B tools/source_archive.py build ..\Local-source.zip`. GitHub push and PR checks have read-only access. Manual package validation and isolated release jobs require an explicitly approved revision and distribution permission. Distribution jobs require explicit approval and operate only on the approved revision. See [verification and release boundaries](testing.md#verification-and-release-boundaries).
 
