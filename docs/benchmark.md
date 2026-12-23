@@ -1,4 +1,4 @@
-# Reading a World 24 benchmark
+# Reading an Arma FrameBridge benchmark
 
 Add the word `benchmark` to line four of `FrameBridge/settings.txt` while the game is closed. The next bridge session writes a CSV under `bench` in the game directory. Remove the word to stop recording on subsequent launches. The release ignores development marker files. Timing queries can change performance. Keep these settings identical across comparisons.
 

@@ -1,6 +1,6 @@
 # Historical development notes through World 22
 
-These notes describe older builds. Folder names, hotkeys, limits, controls, compatibility and test results can differ in World 24. Use the [current install guide](../package/README.txt) and [World 24 test notes](testing.md) for this build.
+These notes describe older builds. Folder names, hotkeys, limits, controls, compatibility and test results can differ in the current release. Use the [current install guide](../package/README.txt) and [current test notes](testing.md) for this build.
 
 ## Local World 22 build
 

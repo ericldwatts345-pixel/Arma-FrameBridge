@@ -1,4 +1,4 @@
-# Building World 24
+# Building Arma FrameBridge
 
 Use llvm-mingw 20261006 UCRT x86_64 on PATH and Python 3.10 or newer. Point `STREAMLINE` to the extracted Streamline 2.14.16 SDK root and `FFX` to the FidelityFX 2.4.0 `Kits/FidelityFX` directory. The [build workflow](../.github/workflows/build.yml) records the compiler and SDK archive pins. AMD headers are listed in [fsr_sdk_headers.sha256](../helper/fsr_sdk_headers.sha256). The source ZIP includes the shader sources, generator, checks, tests and packaging tools. It excludes vendor binaries, SDKs, personal captures and logs.
 
@@ -20,13 +20,13 @@ For vendor tests, close the game. These tests display synthetic scenes in foregr
 
 ```powershell
 .\build_gpu_tests.bat
-python -B tests/run_vendor.py C:\local\Arma3-World-24-Full.zip --suite smoke
+python -B tests/run_vendor.py C:\local\Arma-FrameBridge-v1.0.zip --suite smoke
 ```
 
 Other suites are `world`, `switch`, `failure`, `fsr` and `multi`. Only run suites the hardware supports. To rebuild a personal ZIP, choose a new output filename outside the source tree.
 
 ```powershell
-python -B tools/package.py build ..\Rebuilt.zip --runtime C:\local\Arma3-World-24-Full.zip
+python -B tools/package.py build ..\Rebuilt.zip --runtime C:\local\Arma-FrameBridge-v1.0.zip
 python -B tools/package.py verify ..\Rebuilt.zip
 python -B tests/package_test.py --archive ..\Rebuilt.zip
 ```
