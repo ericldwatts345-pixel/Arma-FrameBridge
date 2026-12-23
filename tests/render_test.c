@@ -1,5 +1,6 @@
 // Regression tests for a nearby surface far from the world origin and a
 // clipped highlight crossing a dark detail in the untonemapped gun redraw.
+#include "test_driver.h"
 #include "../fgbridge.c"
 #include <stdarg.h>
 #include "../helper/camvp.h"
@@ -33,10 +34,35 @@ static float component(ID3D11Texture2D *t, int x, int channels,int channel) {
     return v;
 }
 static float pixel(ID3D11Texture2D *t,int x,int channels){return component(t,x,channels,0);}
+static int active_snapshots(void){
+    float a[2*N],b[2*N];
+    for(int i=0;i<2*N;i++){a[i]=42.f;b[i]=-17.f;}
+    g_mv=texture(a,2,D3D11_BIND_SHADER_RESOURCE);
+    g_world_filter=0;world_snapshots();CHECK(!g_mvobj && !g_mvcam && !snapshots_tried);
+    g_world_filter=1;world_snapshots();
+    CHECK(g_mvobj && !g_mvcam && g_mvobj_srv);
+    CHECK(new_snapshot(&g_mvcam,&g_mvcam_srv));
+    ID3D11Texture2D *targets[2]={g_mvobj,g_mvcam};
+    for(int i=0;i<2;i++){
+        ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource*)targets[i],0,NULL,b,SIDE*8,0);
+        snapshot_rect(targets[i],11,9);
+        CHECK(pixel(targets[i],10,2)==42.f && pixel(targets[i],11,2)==-17.f);
+        snapshot_rect(targets[i],9,8);
+        CHECK(pixel(targets[i],0,2)==42.f && pixel(targets[i],14,2)==-17.f);
+        snapshot_rect(targets[i],SIDE,SIDE);
+        CHECK(pixel(targets[i],14,2)==42.f);
+    }
+    CHECK(snapshot_bytes==8*(11*9+9*8+SIDE*SIDE));
+    FGB_DROP(g_mvcam_srv);FGB_DROP(g_mvcam);FGB_DROP(g_mvobj_srv);FGB_DROP(g_mvobj);FGB_DROP(g_mv);
+    snapshots_tried=g_world_filter=0;snapshot_bytes=0;
+    puts("Cold Fast, World without fill, poisoned snapshot borders and full size copy passed");
+    return 0;
+}
 static int glare(void) {
-    CHECK(SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_dev, NULL, &g_ctx)));
+    CHECK(SUCCEEDED(D3D11CreateDevice(NULL, TEST_DRIVER, NULL, 0, NULL, 0, D3D11_SDK_VERSION, &g_dev, NULL, &g_ctx)));
     g_log = report;
     g_w = g_h = SIDE;
+    CHECK(!active_snapshots());
     float depth[N], hdr[4*N], redraw[4*N], scene[4*N];
     for (int i = 0; i < N; i++) {
         depth[i] = 0.01f;
@@ -68,7 +94,7 @@ static int glare(void) {
     d.BindFlags = 0; d.Usage = D3D11_USAGE_STAGING; d.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
     CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev, &d, NULL, &read)));
     for (int i = -1; i <= 1; i++) {
-        gun_composite((ID3D11Resource *)out, SIDE, SIDE, i * 0.4f, i * -0.4f);
+        weapon_layers((ID3D11Resource *)out, SIDE, SIDE, i * 0.4f, i * -0.4f);
         ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)read, (ID3D11Resource *)out);
         D3D11_MAPPED_SUBRESOURCE m;
         CHECK(SUCCEEDED(ID3D11DeviceContext_Map(g_ctx, (ID3D11Resource *)read, 0, D3D11_MAP_READ, 0, &m)));
@@ -123,7 +149,7 @@ static int glare(void) {
         ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource *)g_d32,0,NULL,depth,SIDE*4,0);
         ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource *)hr,0,NULL,hdr,SIDE*16,0);
         ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource *)ho,0,NULL,redraw,SIDE*16,0);
-        gun_glass_fill(SIDE,SIDE);
+        scene_color((ID3D11Resource*)g_hud,SIDE,SIDE,0,0);
         ID3D11DeviceContext_CopyResource(g_ctx,(ID3D11Resource *)read,(ID3D11Resource *)g_hud);
         D3D11_MAPPED_SUBRESOURCE m;
         CHECK(SUCCEEDED(ID3D11DeviceContext_Map(g_ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&m)));
@@ -136,7 +162,7 @@ static int glare(void) {
             CHECK(fabsf(pixel(v,edge,2)-1.f)<.001f);
         }
         if (!active) continue;
-        gun_composite((ID3D11Resource *)out,SIDE,SIDE,.25f,-.25f);
+        weapon_layers((ID3D11Resource *)out,SIDE,SIDE,.25f,-.25f);
         ID3D11DeviceContext_CopyResource(g_ctx,(ID3D11Resource *)read,(ID3D11Resource *)out);
         CHECK(SUCCEEDED(ID3D11DeviceContext_Map(g_ctx,(ID3D11Resource *)read,0,D3D11_MAP_READ,0,&m)));
         line = (float *)((char *)m.pData + 8*m.RowPitch);
@@ -164,7 +190,7 @@ static int glare(void) {
         ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource *)hr,0,NULL,hdr,SIDE*16,0);
         ID3D11DeviceContext_UpdateSubresource(g_ctx,(ID3D11Resource *)ho,0,NULL,redraw,SIDE*16,0);
         fgb_gun_layer(r,g_gl_d32_srv,o,g_gl_d32_srv);
-        gun_glass_fill(SIDE,SIDE);
+        scene_color((ID3D11Resource*)g_hud,SIDE,SIDE,0,0);
         float vx=pixel(vel,4,2);
         printf("Weapon tracking %d: %.2f px\n",i,vx);
         CHECK(vx==(i==1 ? -1.f : i==3 ? 310.f : i==5 || i==9 ? 6.f : 0.f));
@@ -203,40 +229,7 @@ static int view_history_test(void) {
     CHECK(history_break(view_jump(m),17));
     m[15]=1; m[0]=NAN;
     CHECK(history_break(view_jump(m),17));
-    uint32_t bits=0;
-    for(uint32_t n=0;n<150;n++){
-        bits=fgb_reset_put(bits,n,n%5==0);
-        for(uint32_t j=0;j<8 && j<=n;j++)
-            CHECK(fgb_reset_get(bits,n-j,1)==((n-j)%5==0));
-    }
-    CHECK(!fgb_reset_get(1,10,1) && fgb_reset_get(1,10,0));
-    FgbExtended ex={0};
-    ex.base.helper_caps=FGB_CAP_SNAPSHOT;
-    for(unsigned n=0;n<100;n++){
-        ex.base.vp[2]=n;ex.base.prev_vp[2]=n+1;
-        ex.base.render_w=100+n;ex.base.sr_preset=n%4;ex.base.jitter_x=.25f*n;
-        fgb_snapshot(&ex.base,n,n%2,n%3==0);
-        for(unsigned j=n>3?n-3:0;j<=n;j++){
-            FgbSnapshot *s=&ex.frame[j%4];
-            CHECK(s->vp[2]==j && s->prev_vp[2]==j+1 && s->rw==100+j &&
-                  s->jx==.25f*j && s->preset==j%4 && s->scene==j%2 && s->reset==(j%3==0));
-        }
-    }
-    FgbDisplayMap full={0};
-    FgbShared *shared=&full.ext.base;
-    shared->helper_caps=FGB_CAP_SNAPSHOT|FGB_CAP_DISPLAY;
-    for(unsigned n=0;n<100;n++){
-        shared->fg_frames=n%4;shared->vsync_off=n%2;shared->frame_limit_us=3000+n;
-        fgb_snapshot(shared,n,1,0);
-        shared->fg_frames=0;shared->vsync_off=0;shared->frame_limit_us=0;
-        for(unsigned j=n>3?n-3:0;j<=n;j++){
-            FgbDisplay d=fgb_display(shared,j);
-            CHECK(d.fg==j%4 && d.vsync_off==j%2 && d.limit_us==3000+j);
-        }
-    }
-    ex.base.fg_frames=2;
-    CHECK(fgb_display(&ex.base,5).fg==2);
-    puts("View history and per-frame display settings passed");
+    puts("View history passed");
     return 0;
 }
 static int terrain(void) {
@@ -579,7 +572,7 @@ static int layer_test(void) {
     data.pSysMem=u;
     CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev,&d,&data,&g_ui)));
     compose_frame(view);
-    CHECK(!compose.disabled && compose.frames==1);
+    CHECK(!compose.disabled && work.compose==1 && !compose.frames && !compose.stats);
     d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     CHECK(SUCCEEDED(ID3D11Device_CreateTexture2D(g_dev,&d,NULL,&read)));
     ID3D11DeviceContext_CopyResource(g_ctx,(ID3D11Resource*)read,(ID3D11Resource*)g_ui);

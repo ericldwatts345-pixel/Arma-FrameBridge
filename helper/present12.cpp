@@ -71,6 +71,13 @@ static struct {
     bool invalid;
     uint32_t limit_us;
 } submitted[8];
+static uint32_t sr_cost_frame[8];
+static uint32_t stats_first,stats_next;
+static PresentCost last_present;
+extern "C" PresentCost p12_present_cost(void){return last_present;}
+extern "C" double p12_read_sr_cost(uint32_t n,uint32_t *owner){
+    *owner=sr_cost_frame[n%8];return submitted[n%8].gpu_ms;
+}
 // V-Sync on (Rome 2 DLSS_LOG 50, AGENT_LOG 140): with sync interval 0, frames Windows sends straight to the display
 // (independent flip, also with the NVIDIA overlay on a hardware plane) carried DXGI_PRESENT_ALLOW_TEARING and tore; a player
 // saw it with G-Sync in Attila and Rome 2. The helper's frames never get windowed G-Sync (NVIDIA's driver gives it to the
@@ -194,18 +201,8 @@ static void logcb(LogType type, const char *msg)
     else if (n > 0) fprintf(stderr, "  [SL warn] %ld times so far (first 5 logged, then one line per 1,000): %s", n, msg);
 }
 
-static bool signed_by_nvidia(const wchar_t *path)
-{
-    WINTRUST_FILE_INFO fi = { sizeof fi, path, nullptr, nullptr };
-    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
-    WINTRUST_DATA wd = {};
-    wd.cbStruct = sizeof wd; wd.dwUIChoice = WTD_UI_NONE; wd.fdwRevocationChecks = WTD_REVOKE_NONE;
-    wd.dwUnionChoice = WTD_CHOICE_FILE; wd.pFile = &fi; wd.dwStateAction = WTD_STATEACTION_VERIFY;
-    LONG r = WinVerifyTrust(nullptr, &action, &wd);
-    wd.dwStateAction = WTD_STATEACTION_CLOSE;
-    WinVerifyTrust(nullptr, &action, &wd);
-    return r == 0;
-}
+#include "publisher.h"
+#include "bridge_path.h"
 
 static ID3D12Resource *open_shared(ID3D11Texture2D *t)
 {
@@ -222,14 +219,15 @@ static ID3D12Resource *open_shared(ID3D11Texture2D *t)
     return nullptr;
 }
 
-static void begin_frame(uint32_t n)
+static bool begin_frame(uint32_t n)
 {
-    p_slGetNewFrameToken(token, &n);
+    if(p_slGetNewFrameToken(token,&n)!=Result::eOk || !token)return false;
     tokens[n % 4] = token;
     if(reflex_ok)slReflexSleep(*token);
     slPCLSetMarker(PCLMarker::eSimulationStart, *token);
     slPCLSetMarker(PCLMarker::eSimulationEnd, *token);
     slPCLSetMarker(PCLMarker::eRenderSubmitStart, *token);
+    return true;
 }
 
 static ID3D12Resource *hud_copy[2];   // the HUD-less image of frame n in [n % 2]: AMD's swapchain reads it after Present
@@ -242,20 +240,71 @@ static CamVp cam_ok = { 0.1f, 1000, 1, { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 
 extern "C" void p12_set_view(const float vp[16]) { memcpy(view_vp, vp, sizeof view_vp); }
 static uint32_t p_tech;   // the game's FgbShared::tech: 0 NVIDIA only (older game side), 1 auto, 2 AMD FSR for both, 3 DLSS + FSR frame generation
 extern "C" void p12_set_tech(uint32_t tech) { p_tech = tech; }
+static int nv_sr=-1,nv_fg=-1;
+extern "C" void p12_nvidia_support(int *sr, int *fg) { *sr=nv_sr; *fg=nv_fg; }
 extern "C" void p12_backends(uint32_t *sr, uint32_t *fg) { *sr = sl_on ? 1 : 2; *fg = !fg_max ? 0 : ffx_fg ? 2 : 1; }
-static int verify_signed(const wchar_t *p) { return signed_by_nvidia(p); }   // a valid Authenticode signature (any signer)
+static int verify_amd(const wchar_t *p){return pin_library(p,Publisher::AMD);}
 
 // AMD's DLLs from the helper's folder (signature checked) and the dev test switches
 static int load_ffx(void)
 {
     wchar_t dir[MAX_PATH];
-    GetModuleFileNameW(nullptr, dir, MAX_PATH);
-    *wcsrchr(dir, L'\\') = 0;
-    if (!ffx_load(dir, verify_signed)) return 0;
+    if(!BRIDGE_MODULE(nullptr,dir))return 0;
+    wchar_t *tail=wcsrchr(dir,L'\\');
+    if(!tail)return 0;
+    *tail=0;
+    if(!ffx_load(dir,verify_amd))return 0;
     const char *js = dev_getenv("FGB_FSR_JSIGN");   // dev test: the jitter sign (FSR_PLAN 2.2)
     if (js) fsr_jsign = (float)atof(js);
     no_hud = dev_getenv("FGB_FSR_NOHUD") != nullptr;
     return 1;
+}
+
+#include "submit.h"
+
+struct GpuCheck {
+    uint32_t frame;
+    const char *stage;
+    bool operator()(HRESULT hr,const char *op)const{
+        if(SUCCEEDED(hr))return true;
+        static LONG reported;
+        if(InterlockedCompareExchange(&reported,1,0)==0){
+            HRESULT reason=d12?d12->GetDeviceRemovedReason():E_FAIL;
+            fprintf(stderr,"GPU failure: frame %u %s %s %s hr=0x%08lx removed=0x%08lx\n",
+                    frame,ffx_fg?(sl_on?"mixed":"FSR"):"DLSS",stage,op,hr,reason);
+        }
+        return false;
+    }
+};
+
+static bool create_commands(){
+    GpuCheck check{0,"setup"};
+    D3D12_COMMAND_QUEUE_DESC qd={};
+    qd.Type=D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if(!check(d12->CreateCommandQueue(&qd,IID_PPV_ARGS(&queue)),"queue"))return false;
+    for(auto &a:alloc)
+        if(!check(d12->CreateCommandAllocator(qd.Type,IID_PPV_ARGS(&a)),"present allocator"))return false;
+    for(auto &a:sr_alloc)
+        if(!check(d12->CreateCommandAllocator(qd.Type,IID_PPV_ARGS(&a)),"SR allocator"))return false;
+    return check(d12->CreateCommandList(0,qd.Type,alloc[0],nullptr,IID_PPV_ARGS(&cl)),"list") &&
+           check(cl->Close(),"initial close");
+}
+static bool get_buffers(unsigned n){
+    for(unsigned i=0;i<n;i++)
+        if(!GpuCheck{0,"setup"}(sc->GetBuffer(i,IID_PPV_ARGS(&bufs[i])),"back buffer"))return false;
+    return true;
+}
+static bool fsr_tearing;
+static unsigned st_hidden;
+static bool accept_present(uint32_t n,HRESULT hr,bool &shown){
+    DisplayResult result=display_result(hr);
+    shown=result==DisplayResult::Shown;
+    if(result==DisplayResult::Failed){
+        st_present_fail++;
+        return GpuCheck{n,"display"}(hr,"Present");
+    }
+    if(!shown)st_hidden++;
+    return true;
 }
 
 // AMD FSR for both upscaling and frame generation: the device from Windows' own D3D12, no NVIDIA file loaded
@@ -270,12 +319,7 @@ static int init_fsr(const LUID *luid, uint32_t w, uint32_t h)
     HRESULT hr = D3D12CreateDevice(ad, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), (void **)&d12);
     ad->Release(); fac->Release();
     if (FAILED(hr)) { fprintf(stderr, "p12: D3D12CreateDevice 0x%08lx\n", hr); return 0; }
-    D3D12_COMMAND_QUEUE_DESC qd = { D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0 };
-    d12->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void **)&queue);
-    for (auto &a : alloc) d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void **)&a);
-    for (auto &a : sr_alloc) d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void **)&a);
-    d12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList), (void **)&cl);
-    cl->Close();
+    if(!create_commands())return 0;
     width = w; height = h;
     if (!ffx_sr_create(d12, w, h)) return 0;
     fg_ok = true; fg_max = 1;   // AMD FSR frame generation: one generated frame per rendered frame (2x)
@@ -284,7 +328,7 @@ static int init_fsr(const LUID *luid, uint32_t w, uint32_t h)
 }
 
 // after the game's textures are open: AMD's swapchain on the game window (its HUD-less format is known now)
-static void queue_idle(ID3D12CommandQueue *q);
+static bool queue_idle(ID3D12CommandQueue *q);
 static int init_fsr_fg(HWND hwnd)
 {
     IDXGIFactory2 *fac;
@@ -298,13 +342,21 @@ static int init_fsr_fg(HWND hwnd)
         fprintf(stderr, "  p12: probe: a plain flip swapchain on the game window: 0x%08lx\n", ph);
         if (ps) { ps->Release(); queue_idle(queue); }
     }
-    IDXGISwapChain4 *s4 = ffx_fg_create(d12, queue, fac, hwnd, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, hd.Format, 2);
-    if (s4) fac->MakeWindowAssociation(hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
+    BOOL capable=FALSE;
+    IDXGIFactory5 *fac5=nullptr;
+    if(SUCCEEDED(fac->QueryInterface(IID_PPV_ARGS(&fac5)))){
+        if(FAILED(fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,&capable,sizeof capable)))capable=FALSE;
+        fac5->Release();
+    }
+    IDXGISwapChain4 *s4=ffx_fg_create(d12,queue,fac,hwnd,width,height,DXGI_FORMAT_R8G8B8A8_UNORM,hd.Format,2,capable!=FALSE);
+    if(s4)fac->MakeWindowAssociation(hwnd,DXGI_MWA_NO_WINDOW_CHANGES|DXGI_MWA_NO_ALT_ENTER);
     fac->Release();
-    if (!s4) return 0;
-    sc = s4;
-    p_hwnd = hwnd;
-    for (uint32_t i = 0; i < 2; i++) sc->GetBuffer(i, __uuidof(ID3D12Resource), (void **)&bufs[i]);
+    if(!s4)return 0;
+    sc=s4;p_hwnd=hwnd;
+    DXGI_SWAP_CHAIN_DESC actual{};
+    fsr_tearing=capable && SUCCEEDED(sc->GetDesc(&actual)) && actual.Windowed && (actual.Flags&DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+    fprintf(stderr,"  FSR: tearing support %d, enabled on swap chain %d\n",(int)capable,(int)fsr_tearing);
+    if(!get_buffers(2))return 0;
     hd.Flags = D3D12_RESOURCE_FLAG_NONE;
     D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
     for (auto &r : hud_copy)
@@ -335,9 +387,15 @@ static int init_core(const LUID *luid, HWND hwnd, uint32_t w, uint32_t h, const 
         }
     }
     wchar_t path[MAX_PATH];
-    swprintf(path, MAX_PATH, L"%ls\\sl.interposer.dll", sl_dir);
-    if (!signed_by_nvidia(path)) { fprintf(stderr, "p12: sl.interposer.dll signature check failed\n"); return 0; }
-    HMODULE m = LoadLibraryW(path);
+    static const wchar_t *const plugins[]={L"sl.common.dll",L"sl.dlss.dll",L"sl.dlss_g.dll",L"sl.pcl.dll",
+        L"sl.reflex.dll",L"nvngx_dlss.dll",L"nvngx_dlssg.dll",L"sl.interposer.dll"};
+    for(auto plugin:plugins){
+        if(!BRIDGE_PATH(path,L"%ls\\%ls",sl_dir,plugin) || !pin_library(path,Publisher::Nvidia)){
+            fprintf(stderr,"p12: missing or untrusted NVIDIA library %ls\n",plugin);
+            return 0;
+        }
+    }
+    HMODULE m=LoadLibraryExW(path,nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!m) { fprintf(stderr, "p12: cannot load %ls\n", path); return 0; }
 #define GET(x) if (!(p_##x = (decltype(p_##x))GetProcAddress(m, #x))) { fprintf(stderr, "p12: missing %s\n", #x); return 0; }
     GET(slInit) GET(slShutdown) GET(slSetD3DDevice) GET(slIsFeatureSupported) GET(slSetTagForFrame)
@@ -374,19 +432,21 @@ static int init_core(const LUID *luid, HWND hwnd, uint32_t w, uint32_t h, const 
     AdapterInfo ai{};
     ai.deviceLUID = (uint8_t *)luid; ai.deviceLUIDSizeInBytes = sizeof(LUID);
     Result sup = p_slIsFeatureSupported(kFeatureDLSS_G, ai), sup_sr = p_slIsFeatureSupported(kFeatureDLSS, ai);
+    nv_sr=sup_sr==Result::eOk;
+    nv_fg=sup==Result::eOk && fg_test_limit!=1;
     fprintf(stderr, "  p12: DLSS SR supported: %s (%d), DLSS-G supported: %s (%d)\n", sup_sr == Result::eOk ? "yes" : "NO", (int)sup_sr,
             sup == Result::eOk ? "yes" : "NO", (int)sup);
-    if (sup_sr != Result::eOk && sup != Result::eOk) {   // neither (not an RTX GPU): nothing for the helper to do
+    if(!nv_sr){   // the NVIDIA and mixed paths both require an SR-capable device
         if (p_tech) {   // GTX 10 / 16: AMD FSR for both, Streamline closed again
             ad12->Release(); fac->Release();
-            p_slShutdown();
-            fprintf(stderr, "  p12: no DLSS on this NVIDIA GPU - AMD FSR for upscaling and frame generation\n");
+            if(p_slShutdown()!=Result::eOk)return 0;
+            fprintf(stderr, "  p12: DLSS SR unavailable - AMD FSR for upscaling and frame generation\n");
             return init_fsr(luid, w, h);
         }
         return 0;
     }
     reflex_ok = p_slIsFeatureSupported(kFeatureReflex,ai)==Result::eOk;
-    fg_ok = sup == Result::eOk && fg_test_limit != 1;
+    fg_ok = nv_fg!=0;
     if (p_tech == 3) fg_ok = false;   // the player picked AMD FSR frame generation (mixed mode below)
     // mixed mode: no DLSS-G here, so AMD FSR frame generation on AMD's own swapchain (Windows' DXGI, not Streamline's);
     // DLSS upscaling as always. Only for a game side that knows FSR (tech != 0): an older one would show it as DLSS.
@@ -395,13 +455,8 @@ static int init_core(const LUID *luid, HWND hwnd, uint32_t w, uint32_t h, const 
 
     HRESULT hr = slD3D12CreateDevice(ad12, D3D_FEATURE_LEVEL_12_0, __uuidof(ID3D12Device), (void **)&d12);
     if (FAILED(hr)) { fprintf(stderr, "p12: D3D12CreateDevice 0x%08lx\n", hr); return 0; }
-    p_slSetD3DDevice(d12);
-    D3D12_COMMAND_QUEUE_DESC qd = { D3D12_COMMAND_LIST_TYPE_DIRECT, 0, D3D12_COMMAND_QUEUE_FLAG_NONE, 0 };
-    d12->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void **)&queue);
-    for (auto &a : alloc) d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void **)&a);
-    for (auto &a : sr_alloc) d12->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, __uuidof(ID3D12CommandAllocator), (void **)&a);
-    d12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, alloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList), (void **)&cl);
-    cl->Close();
+    if(p_slSetD3DDevice(d12)!=Result::eOk){fprintf(stderr,"p12: device rejected\n");return 0;}
+    if(!create_commands())return 0;
     if (ffx_fg) {   // AMD's swapchain comes in init_fsr_fg, once the game's textures are open
         fac->Release(); ad12->Release();
         width = w; height = h; fg_max = 1;
@@ -417,8 +472,11 @@ static int init_core(const LUID *luid, HWND hwnd, uint32_t w, uint32_t h, const 
     if (FAILED(hr)) { fprintf(stderr, "p12: CreateSwapChainForHwnd 0x%08lx\n", hr); return 0; }
     p_hwnd = hwnd;
     fac->MakeWindowAssociation(hwnd, DXGI_MWA_NO_WINDOW_CHANGES | DXGI_MWA_NO_ALT_ENTER);
-    sc1->QueryInterface(__uuidof(IDXGISwapChain3), (void **)&sc);
-    for (uint32_t i = 0; i < 3; i++) sc->GetBuffer(i, __uuidof(ID3D12Resource), (void **)&bufs[i]);
+    hr=sc1->QueryInterface(__uuidof(IDXGISwapChain3),(void**)&sc);
+    sc1->Release();
+    ad12->Release();
+    fac->Release();
+    if(!GpuCheck{0,"setup"}(hr,"swap chain interface") || !sc || !get_buffers(3))return 0;
     width = w; height = h;
     if (fg_ok) {   // how many generated frames this GPU allows; 4x (3 generated) is the most offered here
         DLSSGState st{};
@@ -434,25 +492,30 @@ static int init_core(const LUID *luid, HWND hwnd, uint32_t w, uint32_t h, const 
     return 1;
 }
 
-static void init_tail(void)
+static bool init_tail(void)
 {
     fence_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if(!fence_event)return false;
     D3D12_QUERY_HEAP_DESC qh = { D3D12_QUERY_HEAP_TYPE_TIMESTAMP, 6, 0 };
-    d12->CreateQueryHeap(&qh, __uuidof(ID3D12QueryHeap), (void **)&ts_heap);
     D3D12_HEAP_PROPERTIES rbh = { D3D12_HEAP_TYPE_READBACK };
     D3D12_RESOURCE_DESC tbd = { D3D12_RESOURCE_DIMENSION_BUFFER, 0, 48, 1, 1, 1, DXGI_FORMAT_UNKNOWN, { 1, 0 },
                                 D3D12_TEXTURE_LAYOUT_ROW_MAJOR, D3D12_RESOURCE_FLAG_NONE };
-    d12->CreateCommittedResource(&rbh, D3D12_HEAP_FLAG_NONE, &tbd, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                 __uuidof(ID3D12Resource), (void **)&ts_buf);
-    queue->GetTimestampFrequency(&ts_freq);
-
-    if (!sl_on) return;
+    auto *timed=queue_sr?queue_sr:queue;
+    if(dev_getenv("FGB_NO_TIMING") || FAILED(timed->GetTimestampFrequency(&ts_freq)) || !ts_freq ||
+       FAILED(d12->CreateQueryHeap(&qh,IID_PPV_ARGS(&ts_heap))) ||
+       FAILED(d12->CreateCommittedResource(&rbh,D3D12_HEAP_FLAG_NONE,&tbd,D3D12_RESOURCE_STATE_COPY_DEST,nullptr,IID_PPV_ARGS(&ts_buf)))){
+        if(ts_heap){ts_heap->Release();ts_heap=nullptr;}
+        if(ts_buf){ts_buf->Release();ts_buf=nullptr;}
+        ts_freq=0;
+        fprintf(stderr,"  SR GPU timing unavailable\n");
+    }
+    if (!sl_on) return true;
     ReflexOptions ro{};
     ro.mode = ReflexMode::eLowLatency;
     ro.frameLimitUs = 0;   // Reflex limits shown frames, not rendered ones; the test app caps its own rate
     if(reflex_ok && slReflexSetOptions(ro)!=Result::eOk)reflex_ok=false;
     fprintf(stderr,"  p12: Reflex pacing %s\n",reflex_ok && !ffx_fg?"enabled":"unavailable or FSR");
-    if (!br[0]) begin_frame(0);
+    return br[0] || begin_frame(0);
 }
 
 /* proof path (P3): inputs are the helper's own D3D11 textures; the helper creates the fence and opens it in D3D11 */
@@ -471,8 +534,7 @@ extern "C" int p12_init(ID3D11Device *d11, ID3D11DeviceContext *ctx11, HWND hwnd
         FAILED(d5->OpenSharedFence(fh, __uuidof(ID3D11Fence), (void **)&fence11)) ||
         FAILED(ctx11->QueryInterface(__uuidof(ID3D11DeviceContext4), (void **)&ctx4))) { fprintf(stderr, "p12: shared fence\n"); return 0; }
     CloseHandle(fh);
-    init_tail();
-    return 1;
+    return init_tail();
 }
 
 /* bridge path: the game's D3D11 device (another process) created the fence and the textures under these names:
@@ -500,7 +562,7 @@ extern "C" int p12_bridge_init(uint32_t luid_lo, int32_t luid_hi, HWND hwnd, uin
     }
     {   // optional: "react" beside the others (names[3] ends in "final"); FGB_FSR_NOREACT: not used (A/B)
         wchar_t rn[64];
-        lstrcpynW(rn, names[3], 64);
+        if(!BRIDGE_PATH(rn,L"%ls",names[3]))return 0;
         wchar_t *s = wcsstr(rn, L"_final");
         if (s && !dev_getenv("FGB_FSR_NOREACT")) {
             lstrcpyW(s, L"_react");
@@ -513,7 +575,7 @@ extern "C" int p12_bridge_init(uint32_t luid_lo, int32_t luid_hi, HWND hwnd, uin
     }
     {   // optional: "ui" beside the others (Arma 3); DLSS-G tags it as UI colour and alpha and recomposes the UI
         wchar_t un[64];
-        lstrcpynW(un, names[3], 64);
+        if(!BRIDGE_PATH(un,L"%ls",names[3]))return 0;
         wchar_t *s = wcsstr(un, L"_final");
         if (s && !dev_getenv("FGB_NOUI")) {
             lstrcpyW(s, L"_ui");
@@ -528,11 +590,11 @@ extern "C" int p12_bridge_init(uint32_t luid_lo, int32_t luid_hi, HWND hwnd, uin
     if (FAILED(d12->CreateCommandQueue(&qd, __uuidof(ID3D12CommandQueue), (void **)&queue_sr)) ||
         FAILED(d12->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, sr_alloc[0], nullptr, __uuidof(ID3D12GraphicsCommandList),
                                       (void **)&cl_sr))) { fprintf(stderr, "p12: SR queue\n"); return 0; }
-    cl_sr->Close();
+    if(!GpuCheck{0,"setup"}(cl_sr->Close(),"SR initial close"))return 0;
     sr_event = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if(!sr_event)return 0;
     if (ffx_fg && !init_fsr_fg(hwnd)) return 0;
-    init_tail();
-    return 1;
+    return init_tail();
 }
 
 // NVIDIA Reflex's frame limiter (the game's frame cap; 0 = none). It keeps the low-latency mode set in init_tail.
@@ -587,9 +649,11 @@ extern "C" int p12_driver_vsync(void)
     static uint8_t app[20492], set[12320];
     static uint16_t name[2048];   // NvAPI_UnicodeString: the driver may read all 2048
     wchar_t path[MAX_PATH];
-    DWORD n = GetModuleFileNameW(nullptr, path, MAX_PATH);
-    const wchar_t *base = wcsrchr(path, L'\\') ? wcsrchr(path, L'\\') + 1 : path;
-    for (int i = 0; n && base[i] && i < 2047; i++) name[i] = base[i];
+    if(!BRIDGE_MODULE(nullptr,path)){destroy(s);return -1;}
+    const wchar_t *base=wcsrchr(path,L'\\');
+    if(!base || !base[1]){destroy(s);return -1;}
+    ++base;
+    for(unsigned i=0;i<=wcslen(base);++i)name[i]=(uint16_t)base[i];
     *(uint32_t *)app = sizeof app | 4u << 16;   // NVDRS_APPLICATION_VER_V4
     *(uint32_t *)set = sizeof set | 1u << 16;   // NVDRS_SETTING_VER1
     int r = load(s) != 0 ? -1 : find(s, name, &prof, app) == 0 || global(s, &prof) == 0 ? get(s, prof, 0x00A879CF, set) : -1;
@@ -610,31 +674,39 @@ extern "C" int p12_driver_vsync(void)
 static int64_t pace_frame(FrameToken &tk,uint32_t us){
     if(!reflex_ok || ffx_fg)return -1;
     static uint32_t previous;
+    static unsigned failed;
     if(previous!=us){
         ReflexOptions ro{};
         ro.mode=ReflexMode::eLowLatency;
         ro.frameLimitUs=us;
         Result r=slReflexSetOptions(ro);
-        if(r!=Result::eOk)fprintf(stderr,"p12: Reflex limit %u us rejected (%d)\n",us,(int)r);
-        previous=us;
+        if(r==Result::eOk)previous=us;
+        else{
+            if(++failed>=3){
+                fprintf(stderr,"p12: Reflex cap %u us rejected (%d), disabling pacing\n",us,(int)r);
+                reflex_ok=false;
+            }
+            return -1;
+        }
     }
+    failed=0;
     LARGE_INTEGER start,finish;
     QueryPerformanceCounter(&start);
     Result r=slReflexSleep(tk);
     QueryPerformanceCounter(&finish);
     if(r!=Result::eOk){
         static unsigned errors;
-        if(errors++<4)fprintf(stderr,"p12: Reflex sleep failed (%d)\n",(int)r);
+        fprintf(stderr,"p12: Reflex sleep failed (%d)\n",(int)r);
+        if(++errors>=3)reflex_ok=false;
         return -1;
     }
     return finish.QuadPart-start.QuadPart;
 }
 
-static void apply_mode(uint32_t frames_to_generate,bool suspend)
+static int apply_mode(uint32_t frames_to_generate,bool suspend)
 {
     if (frames_to_generate > fg_max) frames_to_generate = fg_max;   // never more than the GPU allows
-    fg_frames = frames_to_generate;
-    if (!fg_ok || ffx_fg) return;   // no frame generation on this GPU: DLSS-G stays off (its default); FSR reads fg_frames
+    if(!fg_ok || ffx_fg){fg_frames=frames_to_generate;return 1;}   // no frame generation on this GPU: DLSS-G stays off (its default); FSR reads fg_frames
     DLSSGOptions o{};
     o.mode = frames_to_generate ? DLSSGMode::eOn : DLSSGMode::eOff;
     o.numFramesToGenerate = frames_to_generate ? frames_to_generate : 1;
@@ -654,14 +726,19 @@ static void apply_mode(uint32_t frames_to_generate,bool suspend)
         o.enableUserInterfaceRecomposition = Boolean::eTrue;
     }
     Result r = slDLSSGSetOptions(viewport, o);
-    if(suspend && r!=Result::eOk){
-        o.flags={};
+    if(r!=Result::eOk){
+        if(suspend)o.flags={};
         r=slDLSSGSetOptions(viewport,o);
     }
-    if (r != Result::eOk) fprintf(stderr, "p12: slDLSSGSetOptions failed (%d)\n", (int)r);
+    if(r!=Result::eOk){
+        fprintf(stderr,"p12: DLSS-G rejected %ux (%d)\n",frames_to_generate+1,(int)r);
+        return 0;
+    }
+    fg_frames=frames_to_generate;
+    return 1;
 }
-extern "C" void p12_set_mode(uint32_t frames_to_generate){apply_mode(frames_to_generate,false);}
-extern "C" void p12_suspend_fg(){apply_mode(0,true);}
+extern "C" int p12_set_mode(uint32_t frames_to_generate){return apply_mode(frames_to_generate,false);}
+extern "C" int p12_suspend_fg(){return apply_mode(0,true);}
 
 static float4x4 identity()
 {
@@ -696,12 +773,13 @@ extern "C" void p12_set_sr_preset(uint32_t preset)
     sr_preset = preset >= 10 && preset <= 13 ? (DLSSPreset)preset : DLSSPreset::eDefault;
 }
 
-extern "C" void p12_set_sr(int on, uint32_t render_w, uint32_t render_h, float jitter_sign)
+extern "C" int p12_set_sr(int on, uint32_t render_w, uint32_t render_h, float jitter_sign)
 {
-    sr_on = on; rw = render_w; rh = render_h; jit_sign = jitter_sign;
-    if (!sl_on) {
-        fprintf(stderr, "  p12: AMD FSR upscaling %s, render %ux%u of %ux%u\n", on ? "on" : "off", rw, rh, width, height);
-        return;
+    if(!render_w || !render_h)return 0;
+    auto commit=[&](){sr_on=on;rw=render_w;rh=render_h;jit_sign=jitter_sign;return 1;};
+    if(!sl_on){
+        fprintf(stderr,"  p12: AMD FSR upscaling %s, render %ux%u of %ux%u\n",on?"on":"off",render_w,render_h,width,height);
+        return commit();
     }
     DLSSOptions o{};
     float r = (float)render_w / width;   // the game picks the render size per preset (F12 panel); the mode follows it
@@ -717,15 +795,20 @@ extern "C" void p12_set_sr(int on, uint32_t render_w, uint32_t render_h, float j
                 o.mode == DLSSMode::eDLAA ? "DLAA" : o.mode == DLSSMode::eMaxQuality ? "Quality" : o.mode == DLSSMode::eBalanced ? "Balanced"
                 : o.mode == DLSSMode::eMaxPerformance ? "Performance" : "Ultra Performance",
                 width, height, best.optimalRenderWidth, best.optimalRenderHeight, best.renderWidthMin, best.renderHeightMin,
-                best.renderWidthMax, best.renderHeightMax, rw, rh);
-    if (slDLSSSetOptions(viewport, o) != Result::eOk) fprintf(stderr, "p12: slDLSSSetOptions failed\n");
+                best.renderWidthMax, best.renderHeightMax, render_w, render_h);
+    if(slDLSSSetOptions(viewport,o)!=Result::eOk && slDLSSSetOptions(viewport,o)!=Result::eOk){
+        fprintf(stderr,"p12: DLSS SR options rejected\n");
+        return 0;
+    }
     if (on && !sr_out && !br[4]) {
         D3D12_HEAP_PROPERTIES hp = { D3D12_HEAP_TYPE_DEFAULT };
         D3D12_RESOURCE_DESC rd = { D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM,
                                    { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS };
         d12->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &rd, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr,
                                      __uuidof(ID3D12Resource), (void **)&sr_out);
+        if(!sr_out)return 0;
     }
+    return commit();
 }
 
 extern "C" void p12_set_jitter(float x, float y) { jit_x = x; jit_y = y; }
@@ -836,7 +919,8 @@ static double collect_ts(uint32_t slot)   // DLSS GPU time of the frame that las
     uint64_t *t;
     D3D12_RANGE r = { slot * 16, slot * 16 + 16 };
     if (SUCCEEDED(ts_buf->Map(0, &r, (void **)&t))) {
-        elapsed=(double)(t[slot * 2 + 1] - t[slot * 2]) * 1000.0 / ts_freq;
+        if(t[slot*2+1]>=t[slot*2] && ts_freq)
+            elapsed=(double)(t[slot*2+1]-t[slot*2])*1000.0/ts_freq;
         D3D12_RANGE none = { 0, 0 };
         ts_buf->Unmap(0, &none);
     }
@@ -884,12 +968,21 @@ extern "C" int p12_bridge_frame(uint32_t n, int reset, int sr, uint32_t limit_us
         fsr_last = now;
         fi.reset = reset != 0;   // camera cut / stall (helper64.c): frame generation must not blend across it either
     }
-    if (!sr) return 1;
-    uint32_t slot = n % 3;
-    if (!wait_value(f_sr, sr_slot_done[slot], sr_event)) return 0;
-    timing.gpu_ms=collect_ts(slot);
-    sr_alloc[slot]->Reset();
-    cl_sr->Reset(sr_alloc[slot], nullptr);
+    if(!valid)return 0;
+    uint32_t slot=n%3;
+    sr_cost_frame[n%8]=UINT32_MAX;
+    if(sr && !wait_value(f_sr,sr_slot_done[slot],sr_event))return 0;
+    if(ts_pending[slot] && sr_slot_done[slot]){
+        // The producer can predate n-3 when menus or disabled SR skipped
+        // this slot. Drain a ready result even when SR has just stopped.
+        uint64_t done=sr?sr_slot_done[slot]:f_sr->GetCompletedValue();
+        if(done>=sr_slot_done[slot] && done!=UINT64_MAX){
+            sr_cost_frame[n%8]=(uint32_t)(sr_slot_done[slot]-1);
+            timing.gpu_ms=collect_ts(slot);
+        }
+    }
+    if(!sr)return 1;
+    if(!start_list(sr_alloc[slot],cl_sr,GpuCheck{n,"SR"}))return 0;
     ID3D12GraphicsCommandList *c = cl_sr;
     ID3D12Resource *out = br[4 + n % 2];
     const D3D12_RESOURCE_STATES rd = D3D12_RESOURCE_STATE_GENERIC_READ, ua = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -917,7 +1010,7 @@ extern "C" int p12_bridge_frame(uint32_t n, int reset, int sr, uint32_t limit_us
         ResourceTag(&rout, kBufferTypeScalingOutputColor, ResourceLifecycle::eValidUntilEvaluate, &out_ext),
     };
     if (sl_on && p_slSetTagForFrame(*tk, viewport, tags, 4, (CommandBuffer *)c) != Result::eOk) valid=false;
-    c->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2);
+    if(ts_freq)c->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2);
     const BaseStructure *inputs[] = { &viewport };
     if (!sl_on) {
         const auto &fi = fr_info[n % 8];
@@ -925,17 +1018,16 @@ extern "C" int p12_bridge_frame(uint32_t n, int reset, int sr, uint32_t limit_us
     } else
     if (valid && p_slEvaluateFeature(kFeatureDLSS, *tk, inputs, 1, (CommandBuffer *)c) != Result::eOk) valid=false;
     timing.invalid=!valid;
-    c->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
-    c->ResolveQueryData(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, ts_buf, slot * 16);
-    ts_pending[slot] = true;
+    if(ts_freq){
+        c->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
+        c->ResolveQueryData(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, ts_buf, slot * 16);
+        ts_pending[slot] = true;
+    }
     for (int i = 1; i < 4; i++) bar(br[i], rd, D3D12_RESOURCE_STATE_COMMON);
     if (!sl_on && br_react) bar(br_react, rd, D3D12_RESOURCE_STATE_COMMON);
     bar(out, ua, D3D12_RESOURCE_STATE_COMMON);
-    if(FAILED(c->Close()) || FAILED(queue_sr->Wait(f_game,2ull*n+1)))return 0;
-    if(n>=2 && FAILED(queue_sr->Wait(f_done,n-1)))return 0;
-    queue_sr->ExecuteCommandLists(1, (ID3D12CommandList **)&c);
-    if(FAILED(queue_sr->Signal(f_sr,n+1)))return 0;
-    sr_slot_done[slot] = n + 1;
+    if(!submit_list(queue_sr,c,f_game,2ull*n+1,n>=2?f_done:nullptr,n?n-1:0,
+                    f_sr,n+1,sr_slot_done[slot],GpuCheck{n,"SR"}))return 0;
     return valid ? 1 : 2;
 }
 
@@ -950,13 +1042,13 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
     const bool tag_fg=!bridge || (fg_ok && fg_frames);
     FrameToken &tk = *tokens[n % 4];
     LARGE_INTEGER q0, q1, qf;
-    QueryPerformanceCounter(&q0);
+    QueryPerformanceCounter(&q0);QueryPerformanceFrequency(&qf);
     uint32_t iw = bridge ? br_iw : sr_on ? rw : width, ih = bridge ? br_ih : sr_on ? rh : height;   // size of the depth / motion vector inputs
-    if (!bridge) set_constants(tk, reset);   // the bridge set them when it started the frame (p12_bridge_frame)
+    if (!bridge && !set_constants(tk,reset))return 0;   // the bridge set them when it started the frame (p12_bridge_frame)
 
     // D3D11 finished frame n -> D3D12 may read
-    if (proof) { ctx4->Signal(fence11, wait_v); ctx4->Flush(); }
-    queue->Wait(fw, wait_v);
+    if(proof){if(FAILED(ctx4->Signal(fence11,wait_v)))return 0;ctx4->Flush();}
+
 
     uint32_t slot = n % 3;
     LARGE_INTEGER t0, t1;
@@ -965,9 +1057,10 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
     QueryPerformanceCounter(&t1);
     st_slot_t += (t1.QuadPart - t0.QuadPart);
     if (!bridge) count_ts(collect_ts(slot));
-    alloc[slot]->Reset();
-    cl->Reset(alloc[slot], nullptr);
-    ID3D12Resource *bb = bufs[sc->GetCurrentBackBufferIndex()];
+    if(!start_list(alloc[slot],cl,GpuCheck{n,"display"}))return 0;
+    UINT index=sc->GetCurrentBackBufferIndex();
+    if(index>=_countof(bufs) || !bufs[index])return 0;
+    ID3D12Resource *bb=bufs[index];
     const D3D12_RESOURCE_STATES rd = D3D12_RESOURCE_STATE_GENERIC_READ;
     barrier(c12, D3D12_RESOURCE_STATE_COMMON, rd);
     if (tag_fg && hud12 != c12) barrier(hud12, D3D12_RESOURCE_STATE_COMMON, rd);
@@ -992,13 +1085,15 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
             ResourceTag(&rin, kBufferTypeScalingInputColor, ResourceLifecycle::eValidUntilEvaluate, &in_ext),
             ResourceTag(&rout, kBufferTypeScalingOutputColor, ResourceLifecycle::eValidUntilEvaluate, &out_ext),
         };
-        if (p_slSetTagForFrame(tk, viewport, tags, 4, (CommandBuffer *)cl) != Result::eOk) st_tag_fail++;
-        cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2);
+        if (p_slSetTagForFrame(tk, viewport, tags, 4, (CommandBuffer *)cl) != Result::eOk) {st_tag_fail++;return 0;}
+        if(ts_freq)cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2);
         const BaseStructure *inputs[] = { &viewport };
-        if (p_slEvaluateFeature(kFeatureDLSS, tk, inputs, 1, (CommandBuffer *)cl) != Result::eOk) st_tag_fail++;
-        cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
-        cl->ResolveQueryData(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, ts_buf, slot * 16);
-        ts_pending[slot] = true;
+        if (p_slEvaluateFeature(kFeatureDLSS, tk, inputs, 1, (CommandBuffer *)cl) != Result::eOk) {st_tag_fail++;return 0;}
+        if(ts_freq){
+            cl->EndQuery(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2 + 1);
+            cl->ResolveQueryData(ts_heap, D3D12_QUERY_TYPE_TIMESTAMP, slot * 2, 2, ts_buf, slot * 16);
+            ts_pending[slot] = true;
+        }
         barrier(sr_out, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, D3D12_RESOURCE_STATE_COPY_SOURCE);
         shown = sr_out; shown_state = D3D12_RESOURCE_STATE_COPY_SOURCE;
         if (n == dump_frame) dump_in = readback(c12, fp_in);
@@ -1007,7 +1102,7 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
             ResourceTag(&rdp, kBufferTypeDepth, ResourceLifecycle::eOnlyValidNow, &in_ext),
             ResourceTag(&rm, kBufferTypeMotionVectors, ResourceLifecycle::eOnlyValidNow, &in_ext),
         };
-        if (tag_fg && p_slSetTagForFrame(tk, viewport, tags, 2, (CommandBuffer *)cl) != Result::eOk) st_tag_fail++;
+        if (tag_fg && p_slSetTagForFrame(tk, viewport, tags, 2, (CommandBuffer *)cl) != Result::eOk) {st_tag_fail++;return 0;}
         shown = c12; shown_state = rd;
     }
     if (n == dump_frame) dump_out = readback(shown, fp_out);
@@ -1029,17 +1124,15 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
         ResourceTag(&rhud, kBufferTypeHUDLessColor, ResourceLifecycle::eOnlyValidNow, &out_ext),
         ResourceTag(&rui, kBufferTypeUIColorAndAlpha, ResourceLifecycle::eOnlyValidNow, &out_ext),   // last: left out without one
     };
-    if (p_slSetTagForFrame(tk, viewport, hud, !tag_fg ? 1 : bridge && br_ui ? 3 : 2, (CommandBuffer *)cl) != Result::eOk) st_tag_fail++;
+    if (p_slSetTagForFrame(tk, viewport, hud, !tag_fg ? 1 : bridge && br_ui ? 3 : 2, (CommandBuffer *)cl) != Result::eOk) {st_tag_fail++;return 0;}
     if (own_sr) barrier(sr_out, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
     barrier(c12, rd, D3D12_RESOURCE_STATE_COMMON);
     if (tag_fg && hud12 != c12) barrier(hud12, rd, D3D12_RESOURCE_STATE_COMMON);
     if(tag_fg)barrier(d12r, rd, D3D12_RESOURCE_STATE_COMMON);
     if(tag_fg)barrier(m12, rd, D3D12_RESOURCE_STATE_COMMON);
     if (tag_fg && bridge && br_ui) barrier(br_ui, rd, D3D12_RESOURCE_STATE_COMMON);
-    cl->Close();
-    queue->ExecuteCommandLists(1, (ID3D12CommandList **)&cl);
-    queue->Signal(fs, signal_v);
-    slot_done[slot] = signal_v;
+    if(!submit_list(queue,cl,fw,wait_v,(ID3D12Fence*)nullptr,0,fs,signal_v,
+                    slot_done[slot],GpuCheck{n,"display"}))return 0;
 
     // Finish the render marker after submitting the HUD and final copy.
     slPCLSetMarker(PCLMarker::eRenderSubmitEnd, tk);
@@ -1052,12 +1145,18 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
     st_present_t += (t1.QuadPart - t0.QuadPart);
     vsync_guard(sync, t1.QuadPart, t1.QuadPart - t0.QuadPart);
     slPCLSetMarker(PCLMarker::ePresentEnd, tk);
-    if (FAILED(hr)) st_present_fail++;
-    st_presents++;
+    bool visible;
+    last_present.present_ms=(t1.QuadPart-t0.QuadPart)*1000.0/qf.QuadPart;
+    last_present.reset=!!reset;
+    if(!accept_present(n,hr,visible)){last_present.kind=COUNT_FAILED;return 0;}
+    last_present.kind=visible?COUNT_MISSING:COUNT_HIDDEN;
+    if(visible)st_presents++;
 
     DLSSGState s{};
-    if (!fg_ok) { st_frames_shown++; st_shown_total++; st_shown_hist[1]++; }   // every rendered frame is shown once
+    if(!visible){if(fg_ok)slDLSSGGetState(viewport,s,nullptr);}
+    else if (!fg_ok) { last_present.kind=COUNT_DXGI;last_present.count=1;st_frames_shown++; st_shown_total++; st_shown_hist[1]++; }   // every rendered frame is shown once
     else if (slDLSSGGetState(viewport, s, nullptr) == Result::eOk) {
+        last_present.kind=COUNT_VENDOR;last_present.count=s.numFramesActuallyPresented;
         st_frames_shown += s.numFramesActuallyPresented;
         st_shown_total += s.numFramesActuallyPresented;
         st_shown_hist[s.numFramesActuallyPresented < 5 ? s.numFramesActuallyPresented : 5]++;
@@ -1072,11 +1171,11 @@ static int present_core(uint32_t n, ID3D12Resource *c12, ID3D12Resource *hud12, 
     }
 
     // next D3D11 frame may overwrite the inputs once D3D12 has copied them
-    if (proof) ctx4->Wait(fence11, signal_v);
-    QueryPerformanceCounter(&q1); QueryPerformanceFrequency(&qf);
+    if(proof && FAILED(ctx4->Wait(fence11,signal_v)))return 0;
+    QueryPerformanceCounter(&q1);
     st_cpu_ms += (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;   // before Reflex sleep (begin_frame)
     st_tick_ms = 1000.0 / qf.QuadPart;
-    if (!bridge) begin_frame(n + 1);
+    if (!bridge && !begin_frame(n+1))return 0;
     return 1;
 }
 
@@ -1087,6 +1186,39 @@ extern "C" int p12_present(uint32_t n, ID3D11Texture2D *color, ID3D11Texture2D *
     return present_core(n, c12, c12, d12r, m12, reset, 1, fence12, 2ull * n + 1, fence12, 2ull * n + 2, 0);
 }
 
+// AMD counts one call per real frame. Retain a small final spin only
+// after a successful timer wait. No infinite wait on a bad timer.
+static HANDLE cap_timer;
+static void pace_fsr(int64_t interval,int64_t frequency){
+    static int64_t next,previous;
+    LARGE_INTEGER now;
+    QueryPerformanceCounter(&now);
+    if(!interval || interval!=previous || now.QuadPart>next+interval){
+        previous=interval;
+        next=interval?now.QuadPart+interval:0;
+        return;
+    }
+    int64_t remaining=next-now.QuadPart;
+    int64_t spin=frequency/5000; // at most 0.2 ms
+    if(remaining>spin){
+        if(!cap_timer)cap_timer=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
+        LARGE_INTEGER due;
+        due.QuadPart=-((remaining-spin)*10000000/frequency+1);
+        DWORD ms=(DWORD)((remaining*1000+frequency-1)/frequency);
+        if(cap_timer && SetWaitableTimer(cap_timer,&due,0,nullptr,nullptr,FALSE)){
+            if(WaitForSingleObject(cap_timer,ms+5)!=WAIT_OBJECT_0)CancelWaitableTimer(cap_timer);
+        }else Sleep(ms);
+        QueryPerformanceCounter(&now);
+    }
+    if(next-now.QuadPart<=spin){
+        while(now.QuadPart<next){YieldProcessor();QueryPerformanceCounter(&now);}
+    }else{
+        Sleep((DWORD)(((next-now.QuadPart)*1000+frequency-1)/frequency));
+        QueryPerformanceCounter(&now);
+    }
+    next=(next+interval>now.QuadPart?next:now.QuadPart)+interval;
+}
+
 /* the same frame through AMD FSR frame generation: final colour into AMD's back buffer, the HUD-less image into our copy
    n % 2 (AMD's swapchain composes after Present returns, the game may overwrite its texture after _fdone n+1), configure +
    prepare (depth / motion vectors are consumed on this command list), then Present: AMD's swapchain interpolates and paces */
@@ -1095,14 +1227,13 @@ static int present_fsr(uint32_t n, int reset, int sr_done, int hud_post)
     ID3D12Resource *c12 = br[0], *hud12 = sr_done && !hud_post ? br[4 + n % 2] : br[1], *d12r = br[2], *m12 = br[3], *hc = hud_copy[n % 2];
     LARGE_INTEGER q0, q1, qf, t0, t1;
     QueryPerformanceCounter(&q0); QueryPerformanceFrequency(&qf);
-    queue->Wait(f_game, 2ull * n + 2);
+
     uint32_t slot = n % 3;
     QueryPerformanceCounter(&t0);
     if (!wait_value(f_done, slot_done[slot], fence_event)) return 0;
     QueryPerformanceCounter(&t1);
     st_slot_t += (t1.QuadPart - t0.QuadPart);
-    alloc[slot]->Reset();
-    cl->Reset(alloc[slot], nullptr);
+    if(!start_list(alloc[slot],cl,GpuCheck{n,"display"}))return 0;
     const D3D12_RESOURCE_STATES rd = D3D12_RESOURCE_STATE_GENERIC_READ, cm = D3D12_RESOURCE_STATE_COMMON;
     ID3D12Resource *in[4] = { c12, hud12, d12r, m12 };
     // With generation suspended FSR still needs its configure call. It
@@ -1110,7 +1241,9 @@ static int present_fsr(uint32_t n, int reset, int sr_done, int hud_post)
     bool on = fg_frames > 0;
     const unsigned inputs = on ? 4 : 1;
     for(unsigned i=0;i<inputs;i++) barrier(in[i], cm, rd);
-    ID3D12Resource *bb = bufs[sc->GetCurrentBackBufferIndex()];
+    UINT index=sc->GetCurrentBackBufferIndex();
+    if(index>=_countof(bufs) || !bufs[index])return 0;
+    ID3D12Resource *bb=bufs[index];
     barrier(bb, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
     D3D12_TEXTURE_COPY_LOCATION dst = {}, src = {};
     dst.pResource = bb; dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
@@ -1125,42 +1258,30 @@ static int present_fsr(uint32_t n, int reset, int sr_done, int hud_post)
     }
     const auto &fi = fr_info[n % 8];
     reset |= fi.reset;
-    if (!ffx_fg_frame(cl, n, on, hc, d12r, m12, br_iw, br_ih, fi.jx, fi.jy, reset, &fi.cam, fi.dt)) st_tag_fail++;
+    if (!ffx_fg_frame(cl, n, on, hc, d12r, m12, br_iw, br_ih, fi.jx, fi.jy, reset, &fi.cam, fi.dt)) {st_tag_fail++;return 0;}
     for(unsigned i=0;i<inputs;i++) barrier(in[i], rd, cm);
-    cl->Close();
-    queue->ExecuteCommandLists(1, (ID3D12CommandList **)&cl);
-    queue->Signal(f_done, n + 1);
-    slot_done[slot] = n + 1;
+    if(!submit_list(queue,cl,f_game,2ull*n+2,(ID3D12Fence*)nullptr,0,f_done,n+1,
+                    slot_done[slot],GpuCheck{n,"display"}))return 0;
 
-    if (frame_limit_us) {   // the frame cap on presents (a present shows 2 frames with frame generation on)
-        static LARGE_INTEGER next;
-        LARGE_INTEGER now;
-        QueryPerformanceCounter(&now);
-        int64_t iv = (int64_t)frame_limit_us * (on ? 2 : 1) * qf.QuadPart / 1000000;
-        // Sleep() wakes on the 15.6 ms system tick: a 120 cap gave 92 fps with frame generation off. A high-resolution
-        // timer (Windows 10 1803+) wakes ~1 ms early, the spin does the rest; Sleep only if it cannot be created
-        static HANDLE cap_timer;   // set here, not in the declaration: a guarded static would need libc++.dll
-        if (!cap_timer) cap_timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
-        int64_t left_ms = (next.QuadPart - now.QuadPart) * 1000 / qf.QuadPart - 1;
-        if (left_ms > 0 && cap_timer) {
-            LARGE_INTEGER due = { .QuadPart = -left_ms * 10000 };
-            if (SetWaitableTimer(cap_timer, &due, 0, nullptr, nullptr, FALSE)) WaitForSingleObject(cap_timer, INFINITE);
-        } else if (left_ms > 1) Sleep((DWORD)left_ms);
-        do QueryPerformanceCounter(&now); while (now.QuadPart < next.QuadPart);
-        next.QuadPart = (next.QuadPart + iv > now.QuadPart ? next.QuadPart : now.QuadPart) + iv;
-    }
-    // the player's V-Sync, as on the DLSS path: AMD's swapchain presents with the interval given here (with 0 and frame
-    // generation on it adds DXGI_PRESENT_ALLOW_TEARING itself and tore: 473 display changes/s on 240 Hz, PresentMon); off
-    // asks for tearing with frame generation off too. No guard: AMD's swapchain paces the frames itself
+    pace_fsr((int64_t)frame_limit_us*(on?2:1)*qf.QuadPart/1000000,qf.QuadPart);
     UINT sync = vs_user_off ? 0 : 1;
     (sync ? st_vsync_on : st_vsync_off)++;
     QueryPerformanceCounter(&t0);
-    HRESULT hr = sc->Present(sync, sync ? 0 : DXGI_PRESENT_ALLOW_TEARING);
+    HRESULT hr = sc->Present(sync, !sync && fsr_tearing ? DXGI_PRESENT_ALLOW_TEARING : 0);
     QueryPerformanceCounter(&t1);
     st_present_t += (t1.QuadPart - t0.QuadPart);
-    if (FAILED(hr)) st_present_fail++;
-    st_presents++;
-    uint32_t shown = on && !reset ? 2 : 1;   // estimate: AMD's swapchain shows the generated frame before each real one
+    bool visible;
+    last_present.present_ms=(t1.QuadPart-t0.QuadPart)*1000.0/qf.QuadPart;
+    last_present.reset=!!reset;
+    if(!accept_present(n,hr,visible)){last_present.kind=COUNT_FAILED;return 0;}
+    last_present.kind=visible?COUNT_MISSING:COUNT_HIDDEN;
+    if(visible)st_presents++;
+    uint32_t shown = !visible ? 0 : on && !reset ? 2 : 1;   // estimate: AMD's swapchain shows the generated frame before each real one
+    if(visible){
+        last_present.kind=on?COUNT_ESTIMATE:COUNT_DXGI;
+        last_present.count=shown;
+    }
+    last_present.extra=on?1:0;
     st_frames_shown += shown; st_shown_total += shown; st_shown_hist[shown]++;
     QueryPerformanceCounter(&q1);
     st_cpu_ms += (q1.QuadPart - q0.QuadPart) * 1000.0 / qf.QuadPart;
@@ -1173,7 +1294,10 @@ static int present_fsr(uint32_t n, int reset, int sr_done, int hud_post)
 extern "C" int p12_bridge_present(uint32_t n, int reset, int sr_done, uint32_t in_w, uint32_t in_h, int hud_post)
 {
     const auto &timing=submitted[n%8];
-    count_ts(timing.gpu_ms);
+    // A late duration never belongs to the phase just selected.
+    if(sr_cost_frame[n%8]>=stats_first && sr_cost_frame[n%8]<n)count_ts(timing.gpu_ms);
+    stats_next=n+1;
+    last_present=PresentCost{COUNT_FAILED,0,fg_frames,(uint32_t)!!reset,-1.0};
     if(timing.invalid)st_tag_fail++;
     if(ffx_fg)frame_limit_us=timing.limit_us;
     br_iw = in_w; br_ih = in_h;
@@ -1187,31 +1311,36 @@ extern "C" uint32_t p12_shown_total(void) { return st_shown_total; }
 
 extern "C" void p12_stats(char *buf, size_t len, int reset)
 {
+    const uint32_t samples=st_presents+st_hidden;
     snprintf(buf, len, "presents %u, frames shown %u (%.2f per present; per-present count 0:%u 1:%u 2:%u 3:%u 4:%u >4:%u), "
-             "bad status %u (last 0x%x), tag failures %u, present failures %u, mode %u, helper CPU %.3f ms/present "
-             "(waiting for the GPU %.3f, inside Present %.3f), DLSS SR GPU %.3f ms (%u), V-Sync on %u / off %u, HUD-less from the game after SR %u",
+             "bad status %u (last 0x%x), tag failures %u, present failures %u, mode %u, display thread %.3f ms/call "
+             "(waiting for the GPU %.3f, inside Present %.3f), %s SR GPU %.3f ms (%u), V-Sync on %u / off %u, HUD-less from the game after SR %u, hidden %u, timing %s, counts %s",
              st_presents, st_frames_shown, st_presents ? (double)st_frames_shown / st_presents : 0,
              st_shown_hist[0], st_shown_hist[1], st_shown_hist[2], st_shown_hist[3], st_shown_hist[4], st_shown_hist[5],
-             st_bad_status, st_last_status, st_tag_fail, st_present_fail, fg_frames, st_presents ? st_cpu_ms / st_presents : 0,
-             st_presents ? st_slot_t * st_tick_ms / st_presents : 0, st_presents ? st_present_t * st_tick_ms / st_presents : 0,
-             st_dlss_n ? st_dlss_gpu_ms / st_dlss_n : 0, st_dlss_n, st_vsync_on, st_vsync_off, st_hud_post);
+             st_bad_status, st_last_status, st_tag_fail, st_present_fail, fg_frames, samples ? st_cpu_ms / samples : 0,
+             samples ? st_slot_t * st_tick_ms / samples : 0, samples ? st_present_t * st_tick_ms / samples : 0,sl_on?"DLSS":"FSR",
+             st_dlss_n ? st_dlss_gpu_ms / st_dlss_n : 0, st_dlss_n, st_vsync_on, st_vsync_off, st_hud_post,st_hidden,ts_freq?"available":"unavailable",
+             ffx_fg?"AMD estimates when generating":fg_ok?"NVIDIA SDK":"DXGI");
     if (reset) {
+        stats_first=stats_next;
         st_presents = st_frames_shown = st_bad_status = st_tag_fail = st_present_fail = 0;
-        st_vsync_on = st_vsync_off = st_hud_post = 0;
+        st_vsync_on = st_vsync_off = st_hud_post = st_hidden = 0;
         st_cpu_ms = st_dlss_gpu_ms = st_slot_t = st_present_t = 0; st_dlss_n = 0;
         memset(st_shown_hist, 0, sizeof st_shown_hist);
     }
 }
 
-static void queue_idle(ID3D12CommandQueue *q)   // everything submitted to q finished (2 s at most)
+static bool queue_idle(ID3D12CommandQueue *q)   // everything submitted to q finished (2 s at most)
 {
     ID3D12Fence *f = nullptr;
-    HANDLE e = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (q && e && SUCCEEDED(d12->CreateFence(0, D3D12_FENCE_FLAG_NONE, __uuidof(ID3D12Fence), (void **)&f)) && SUCCEEDED(q->Signal(f, 1)) &&
-        SUCCEEDED(f->SetEventOnCompletion(1, e)))
-        WaitForSingleObject(e, 2000);
-    if (f) f->Release();
-    if (e) CloseHandle(e);
+    if(!q)return true;
+    HANDLE e=CreateEventW(nullptr,FALSE,FALSE,nullptr);
+    if(!e || FAILED(d12->CreateFence(0,D3D12_FENCE_FLAG_NONE,IID_PPV_ARGS(&f))) ||
+       FAILED(q->Signal(f,1)) || FAILED(f->SetEventOnCompletion(1,e)) ||
+       WaitForSingleObject(e,2000)!=WAIT_OBJECT_0 || f->GetCompletedValue()!=1)return false;
+    f->Release();
+    CloseHandle(e);
+    return true;
 }
 
 // An orderly end: frame generation off, both queues idle, the back buffers and the swapchain released before the process
@@ -1220,11 +1349,14 @@ static void queue_idle(ID3D12CommandQueue *q)   // everything submitted to q fin
 extern "C" void p12_shutdown(void)
 {
     if (!queue) return;
-    if (sl_on) p12_set_mode(0);
-    queue_idle(queue);
-    queue_idle(queue_sr);
+    if(!queue_idle(queue_sr) || !queue_idle(queue) || (sl_on && !p12_set_mode(0))){
+        fprintf(stderr,"  abnormal shutdown: GPU retirement or FG disable failed\n");
+        fflush(stderr);
+        ExitProcess(5);
+    }
+    if(cap_timer){CloseHandle(cap_timer);cap_timer=nullptr;}
     for (auto &b : bufs) if (b) { b->Release(); b = nullptr; }
     if (ffx_fg) { ffx_shutdown(); sc = nullptr; }   // AMD's swapchain: AMD's code releases it
     if (sc) { sc->Release(); sc = nullptr; }
-    if (sl_on) p_slShutdown();
+    if(sl_on && p_slShutdown()!=Result::eOk)ExitProcess(5);
 }

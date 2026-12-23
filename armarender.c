@@ -1,3 +1,4 @@
+#include "build_mode.h"
 // Arma 3's own render size (the video option Sampling) set from the DLSS panel (DLSS_LOG 13). arma3_x64.exe (timestamp
 // 6ABB7A6F) has an engine method "set render size" at RVA 0x16F19D0: it takes {width, height}, copies the engine's video
 // settings (engine +0xFD8, 0x98 bytes), puts the size in as the requested render size (+0x14 / +0x18 = engine +0xFEC /
@@ -9,7 +10,7 @@
 // its actual render size being the one the bridge sees. Anything off: no presets, one log line.
 // The requested size is put back right after the call, so Arma3.cfg keeps the player's own Sampling (the game saves the
 // requested size on exit): the preset changes only the actual render size, for this session.
-#include <windows.h>
+#include "armarender.h"
 #include <string.h>
 
 #define AR_FN 0x16F19D0u       // set render size (engine *, const int wh[2])
@@ -32,6 +33,22 @@ static const unsigned char ar_head[28] = {0x4C, 0x8B, 0xDC, 0x48, 0x81, 0xEC, 0x
 // base: arma3_x64.exe's load address. 1 when the method and the global fit this build.
 int ar_init(const unsigned char *base, unsigned size, void (*log)(const char *fmt, ...)) {
     ar_ok = 0;
+#if defined(FGB_RELEASE) || defined(FGB_TEST_LAYOUT)
+    // The method, field offsets and calling convention form one validated
+    // layout. A matching short prologue on another build is insufficient.
+    const IMAGE_DOS_HEADER *dos=(const void*)base;
+    if(!base || size<sizeof *dos || dos->e_magic!=IMAGE_DOS_SIGNATURE || dos->e_lfanew<0 ||
+       (size_t)dos->e_lfanew+sizeof(IMAGE_NT_HEADERS64)>size)return 0;
+    const IMAGE_NT_HEADERS64 *nt=(const void*)(base+dos->e_lfanew);
+    static const DWORD layouts[]={0x6ABB7A6Fu};
+    unsigned found=0;
+    if(nt->Signature==IMAGE_NT_SIGNATURE && nt->FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64)
+        for(unsigned i=0;i<_countof(layouts);i++)found+=nt->FileHeader.TimeDateStamp==layouts[i];
+    if(found!=1){
+        log("Automatic Sampling unavailable for this game build (%08lx). Use Arma's Sampling setting.",nt->FileHeader.TimeDateStamp);
+        return 0;
+    }
+#endif
     if (size < AR_GLOBAL + 8 || memcmp(base + AR_FN, ar_head, sizeof ar_head)) {
         log("presets: Arma's set-render-size method not found in this game version - DLSS presets off (Sampling by hand)");
         return 0;
@@ -53,21 +70,25 @@ static int readable(const void *p, size_t n) {
            (const char *)p + n <= (const char *)m.BaseAddress + m.RegionSize;
 }
 
+static int same_engine(const unsigned char *e){
+    if(!ar_ok || !ar_global || *ar_global!=e || !readable(e,AR_CUR+8) || !readable(*(void*const*)e,8))return 0;
+    uintptr_t vt=(uintptr_t)*(void*const*)e,slot=(uintptr_t)ar_base+AR_SLOT;
+    return vt<=slot && slot-vt<0x1000 && *(void*const*)slot==ar_base+AR_FN;
+}
+
 // Asks Arma for render size w x h. cur_w / cur_h: the size the bridge sees Arma render now (the engine's actual size must
 // match it, or the object is not the one expected). Returns 1 when called (Arma snaps w x h to its ratios; the bridge sees
 // the new size from the next frame), 0 when not (logged by the caller).
 int ar_set(UINT w, UINT h, UINT cur_w, UINT cur_h) {
     if (!ar_ok) return 0;
     unsigned char *e = (unsigned char *)*ar_global;
-    if (!readable(e, AR_CUR + 8) || !readable(*(void **)e, 8)) return 0;
+    if(!same_engine(e))return 0;
     const UINT *cur = (const UINT *)(e + AR_CUR);
     if (cur[0] != cur_w || cur[1] != cur_h) return 0;   // not the engine (or not its current state)
-    // the object's vtable must hold the method (a vtable of this class: the slot lies within its first 0x1000 bytes)
-    const unsigned char *vt = *(const unsigned char **)e, *slot = (const unsigned char *)ar_global - AR_GLOBAL + AR_SLOT;
-    if (!(vt <= slot && slot < vt + 0x1000)) return 0;
     UINT *req = (UINT *)(e + AR_REQ), keep[2] = {req[0], req[1]};
     const int wh[2] = {(int)w, (int)h};
     ar_fn(e, wh);
+    if(!same_engine(e))return 0;
     req[0] = keep[0];   // Arma3.cfg keeps the player's own Sampling
     req[1] = keep[1];
     return 1;
@@ -78,7 +99,7 @@ void ar_current(UINT *w, UINT *h) {
     *w = *h = 0;
     if (!ar_ok) return;
     unsigned char *e = (unsigned char *)*ar_global;
-    if (readable(e, AR_CUR + 8)) { *w = ((const UINT *)(e + AR_CUR))[0]; *h = ((const UINT *)(e + AR_CUR))[1]; }
+    if (same_engine(e)) { *w = ((const UINT *)(e + AR_CUR))[0]; *h = ((const UINT *)(e + AR_CUR))[1]; }
 }
 
 // ---- Arma applying video settings of its own (a mission load put the render size back to the stored Sampling, in game:
@@ -97,7 +118,8 @@ static const unsigned char ar_settings_head[16] = {0x48, 0x89, 0x5C, 0x24, 0x10,
 static UINT_PTR ar_settings_hook(void *engine, const void *settings) {
     UINT w, h;
     const UINT *req = (const UINT *)((const unsigned char *)settings + 0x14);
-    if (!ar_want || !ar_want(&w, &h) || (req[0] == w && req[1] == h)) return ar_settings_orig(engine, settings);
+    if (!settings || !same_engine(engine) || !ar_want || !ar_want(&w, &h) || (req[0] == w && req[1] == h)) return ar_settings_orig(engine, settings);
+    const UINT old_w=req[0],old_h=req[1];
     unsigned char s[0x98];
     memcpy(s, settings, sizeof s);
     ((UINT *)(s + 0x14))[0] = w;
@@ -105,8 +127,7 @@ static UINT_PTR ar_settings_hook(void *engine, const void *settings) {
     ar_overrides++;
     UINT_PTR r = ar_settings_orig(engine, s);
     UINT *stored = (UINT *)((unsigned char *)engine + AR_REQ);   // what Arma3.cfg saves: the caller's request
-    stored[0] = req[0];
-    stored[1] = req[1];
+    if(same_engine(engine)){stored[0]=old_w;stored[1]=old_h;}
     return r;
 }
 static void write_jump(unsigned char *at, const void *to) {   // jmp [rip+0] + address: 14 bytes
@@ -137,5 +158,7 @@ int ar_hook_settings(unsigned char *fn, int (*want)(UINT *w, UINT *h), void (*lo
 }
 unsigned ar_settings_overrides(void) { return ar_overrides; }
 
+#ifdef FGB_DEV
 // test (tests/armarender_test.c): after ar_init on a fake image, the method called is the test's own
 void ar_test_fn(void *fn) { ar_fn = (ar_set_fn)fn; }
+#endif

@@ -1,0 +1,101 @@
+#pragma once
+#include "../world_depth.h"
+#include "../rotor_fit.h"
+#include "sky_separation.h"
+
+static const char compose_src[] =
+    "Texture2D<float4> scene,layer,finalRGB;\n"
+    "RWTexture2D<unorm float4> dst:register(u0); RWTexture2D<uint> counts:register(u1);\n"
+    "float peak(float3 x){return max(x.r,max(x.g,x.b));}\n"
+    // This dispatch runs after SR. The helper re-tags motion at Present.
+    "Texture2D<float4> previous,weapon; Texture2D<float2> vectors;\n"
+    "Texture2D<float> depth,oldZ,rigid; RWTexture2D<float2> adjusted:register(u2);\n"
+    "cbuffer Camera { row_major float4x4 rp; row_major float4x4 meta; float2 size,jitter; };\n"
+    "bool inside(float2 q){return all(q>=0)&&all(q<size);}\n"
+    WORLD_DEPTH_HLSL
+    BEHIND_HLSL
+    SWEEP_HLSL
+    "uint motion(uint2 p,float3 h,float z){\n"
+    // Keep the projected terrain motion of an aerial / curator camera.
+    "  if(meta[2].x>=2 || meta[0].z<=0 || rigid[p]!=0)return 0;\n"
+    "  float2 v=vectors[p]; float lim=.08*size.x, start=min(lim,max(24.,.015*size.x));\n"
+    "  if(dot(v,v)<=start*start)return 0;\n"
+    "  if(z<=.5||z>=.985||weapon[p].a>0)return 0;\n"
+    "  float2 cur=p+.5-jitter, ndc=cur/size*float2(2,-2)+float2(-1,1);\n"
+    "  float4 sky=mul(rp,float4(ndc,1,1)),s=mul(rp,float4(ndc,z,1));\n"
+    "  if(sky.w<=.5||sky.w>=2||abs(s.w)<1e-5)return 0;\n"
+    "  float2 scale=size*float2(.5,-.5),rot=(sky.xy/sky.w-ndc)*scale,raw=(s.xy/s.w-ndc)*scale;\n"
+    // Keep real blade/occupant motion even on unmasked skinned draws.
+    // Only replace vectors explained by static-world camera translation.
+    "  if(length(raw-v)>min(4.,lim*.2)||length(rot)>.25*lim||length(raw)<=start||length(raw-rot)<=start)return 0;\n"
+    "  if(length(v)<=lim && length(rot)>.2*length(raw-rot))return 0;\n"
+    "  float2 a=cur+rot+meta[0].xy,b=cur+v+meta[0].xy;\n"
+    "  if(!inside(a))return 0;\n"
+    "  float prior=oldZ[int2(a)], expected=(1-z)*(meta[2].z>0?meta[2].z:1)/sky.w;\n"
+    // Color and depth must both support the local surface. Preserve good
+    // independent vectors even when camera translation is extreme.
+    "  if(abs(1-prior-expected)<.025*expected){\n"
+    "    float2 pa=p+rot+.5,pb=p+v+.5; if(!inside(pa))return 0;\n"
+    "    float local=dot(abs(previous[int2(pa)].rgb-h),float3(.333333,.333333,.333333));\n"
+    "    float other=inside(pb)?dot(abs(previous[int2(pb)].rgb-h),float3(.333333,.333333,.333333)):0;\n"
+    "    if(local<.075 && (!inside(b)||other>local+.10) && (length(v)>lim || (local<.04 && abs(1-prior-expected)<.012*expected))){adjusted[p]=rot;return 1;}\n"
+    "  }\n"
+    // A new silhouette over clear sky has no depth match at either point.
+    // Reject only static-camera translation, never independent blade motion.
+    "  if(z>.85 && prior>=.99999 && inside(b) && oldZ[int2(b)]>=.99999){\n"
+    "    adjusted[p]=rot;return 2;}\n"
+    "  return 0; }\n"
+    "void process(uint3 id,bool measure){\n"
+    "  uint2 p=id.xy,dim; scene.GetDimensions(dim.x,dim.y); if(any(p>=dim))return;\n"
+    "  float4 u=layer[p]; float3 h=scene[p].rgb,f=finalRGB[p].rgb;\n"
+    "  uint2 extent; oldPlate.GetDimensions(extent.x,extent.y);\n"
+    "  bool enabled=extent.x>0; float z=enabled?taggedZ[p]:depth[p];\n"
+    "  bool lifted=false;uint split=0;\n"
+    "  if(enabled){float4 fg=separateSweep(p,z,u.a,h);split=uint(fg.a);lifted=split>0;h=fg.rgb;background[p]=float4(h,scene[p].a);}\n"
+    "  float err=peak(abs(u.rgb+(1-u.a)*h-f));\n"
+    "  bool covered=lifted||u.a>0||any(u.rgb>0);\n"
+    "  uint flags=uint(round(localChoice[p]*255)),code=flags&7,changed=0; if(!lifted && code==0)changed=motion(p,h,z);\n"
+    "  bool weak=u.a<=.02,opaque=u.a>=.999;\n"
+    // A transparent redraw or a duplicate scene copy can mark the entire
+    // frame as HUD. Require an unchanged neighborhood for opaque copies.
+    "  bool clearUI=!lifted && covered && (weak||opaque) && peak(abs(f-h))<.5/255 && weapon[p].a<=0;\n"
+    "  if(clearUI && opaque){\n"
+    "    [unroll] for(uint i=0;i<4;i++){\n"
+    "      int2 q=clamp(int2(p)+(i<2?int2(1,0):int2(0,1))*((i&1)?2:-2),0,int2(dim)-1);\n"
+    "      if(layer[q].a<.999 || any(scene[q].rgb!=finalRGB[q].rgb))clearUI=false;\n"
+    "    }\n"
+    "  }\n"
+    "  if(clearUI)u=0;\n"
+    "  bool fix=lifted || (!clearUI && covered && (err>2.5/255 || peak(u.rgb)>u.a+1.5/255));\n"
+    "  if(fix){\n"
+    // Solve 0 <= final - (1-alpha)*scene <= alpha per channel.
+    // Keep measured opacity whenever possible. Round up to the stored UNORM.
+    "    float3 lower=max((h-f)/max(h,1e-5),(f-h)/max(1-h,1e-5));\n"
+    "    u.a=saturate(ceil(max(u.a,peak(lower))*255-.0001)/255);\n"
+    "    u.rgb=round(clamp(f-(1-u.a)*h,0,u.a)*255)/255;\n"
+    "  }\n"
+    "  dst[p]=u;\n"
+    "  if(measure && all((p&7)==3)){\n"
+    "    if(code==7)InterlockedAdd(counts[uint2(11,0)],1);\n"
+    "    if(split==4)InterlockedAdd(counts[uint2(18,0)],1);\n"
+    "    if(split==2)InterlockedAdd(counts[uint2(12,0)],1);\n"
+    "    if(split==3)InterlockedAdd(counts[uint2(13,0)],1);\n"
+    "    if(flags&64)InterlockedAdd(counts[uint2(14,0)],1);\n"
+    "    if(flags&32)InterlockedAdd(counts[uint2(15,0)],1);\n"
+    "    if(code==6)InterlockedAdd(counts[uint2(16,0)],1);\n"
+    "    if(flags&16)InterlockedAdd(counts[uint2(17,0)],1);\n"
+    "    if(lifted)InterlockedAdd(counts[uint2(9,0)],1);\n"
+    "    if(code>0 && code!=4)InterlockedAdd(counts[uint2(10,0)],1);\n"
+    "    if(clearUI)InterlockedAdd(counts[uint2(4,0)],1);\n"
+    "    if(covered&&weak)InterlockedAdd(counts[uint2(5,0)],1);\n"
+    "    if(opaque)InterlockedAdd(counts[uint2(6,0)],1);\n"
+    "    if(changed==1)InterlockedAdd(counts[uint2(7,0)],1);\n"
+    "    if(changed==2)InterlockedAdd(counts[uint2(8,0)],1);\n"
+    "    if(covered)InterlockedAdd(counts[uint2(0,0)],1);\n"
+    "    if(fix)InterlockedAdd(counts[uint2(1,0)],1);\n"
+    "    if(!covered && err>2.5/255)InterlockedAdd(counts[uint2(2,0)],1);\n"
+    "    if(covered && peak(abs(u.rgb+(1-u.a)*h-f))>2.5/255)InterlockedAdd(counts[uint2(3,0)],1);\n"
+    "  }\n"
+    "}\n"
+    "[numthreads(8,8,1)] void cs(uint3 id:SV_DispatchThreadID){process(id,false);}\n"
+    "[numthreads(8,8,1)] void measured(uint3 id:SV_DispatchThreadID){process(id,true);}\n";

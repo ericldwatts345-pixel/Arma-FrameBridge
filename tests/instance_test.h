@@ -75,12 +75,12 @@ static void record_lookup(ID3D11ShaderResourceView *flags,UINT base) {
     ID3D11UnorderedAccessView_Release(out);
 }
 static void records_test(void) {
-    enum {COUNT=97,JOBS=14,STRIDE=16,WORDS=OM_FLN+COUNT*JOBS};
+    enum {COUNT=97,JOBS=18,STRIDE=16,WORDS=OM_FLN+COUNT*JOBS};
     float cur[JOBS][COUNT][STRIDE]={0},prev[JOBS][COUNT][STRIDE]={0};
     OmJob jobs[JOBS]={0};
     UINT used=0;
     for(UINT j=0;j<JOBS;j++){
-        UINT n=j==0?COUNT:5;
+        UINT n=j==0?COUNT:j==14?1:j==15?16:j==16?64:j==17?65:5;
         jobs[j]=(OmJob){j*COUNT*STRIDE,j*COUNT*STRIDE,n,STRIDE,j,{.25f,0,0},500,
             om_map_allocate(&used,n),j!=2,0};
         for(UINT i=0;i<n;i++){
@@ -99,7 +99,7 @@ static void records_test(void) {
     cur[6][2][3]=NAN;
     // The results are only whole records with existing previous bones.
     // 7..13 use the same animated resolver with positive and negative cases.
-    for(int j=7;j<JOBS;j++)jobs[j].resolve=2;
+    for(int j=7;j<=13;j++)jobs[j].resolve=2;
     // 7: two soldiers change places in the draw order with 8 cm of motion.
     cur[7][0][3]+=8.08f;cur[7][4][3]-=7.92f;
     // 8: the camera and all five occupants move 85 cm in world coordinates.
@@ -133,8 +133,11 @@ static void records_test(void) {
     ID3D11Buffer *gpu=make_records(WORDS*4,0,1,NULL,&flags);
     ID3D11Buffer *cpu=make_records(WORDS*4,0,-1,NULL,NULL);
     ID3D11UnorderedAccessView *out=record_output(gpu,WORDS),*none=NULL;
-    UINT zero[4]={0};
-    ID3D11DeviceContext_ClearUnorderedAccessViewUint(g_ctx,out,zero);
+    UINT zero[4]={0},poison[4]={0xdeadbeef,0xdeadbeef,0xdeadbeef,0xdeadbeef};
+    ID3D11UnorderedAccessView *prefix=record_output(gpu,OM_FLN);
+    ID3D11DeviceContext_ClearUnorderedAccessViewUint(g_ctx,out,poison);
+    ID3D11DeviceContext_ClearUnorderedAccessViewUint(g_ctx,prefix,zero);
+    ID3D11UnorderedAccessView_Release(prefix);
     ID3D11ComputeShader *classify=shader(om_record_cs);
     ID3D11DeviceContext_CSSetShader(g_ctx,classify,NULL,0);
     ID3D11DeviceContext_CSSetShaderResources(g_ctx,0,3,in);
@@ -157,6 +160,11 @@ static void records_test(void) {
     CHECK(w[jobs[11].base]==UINT_MAX && w[jobs[12].base]==UINT_MAX);
     CHECK(w[jobs[13].base]==1 && w[jobs[13].base+1]==0);
     CHECK(w[OM_NEAR_RECOVERED]==11 && w[OM_RECOVERED]==16);
+    for(unsigned j=14;j<JOBS;j++){
+        CHECK(w[OM_BAD+j]==0);
+        for(unsigned i=0;i<jobs[j].n;i++)CHECK(w[jobs[j].base+i]==i);
+    }
+    CHECK(w[WORDS-1]==0xdeadbeef);
     ID3D11DeviceContext_Unmap(g_ctx,RES(cpu),0);
     record_lookup(flags,jobs[1].base);
     for(int i=0;i<3;i++){ID3D11Buffer_Release(buf[i]);ID3D11ShaderResourceView_Release(in[i]);}

@@ -1,13 +1,35 @@
-# Building World 23
+# Building World 24
 
-Use a Windows x64 build environment with Direct3D 11/12 and the pinned llvm-mingw 20261006 UCRT x86_64 toolchain on PATH. The inherited workflow identifies the download URLs and hashes.
+Use llvm-mingw 20261006 UCRT x86_64 on PATH and Python 3.10 or newer. Point `STREAMLINE` to the extracted Streamline 2.14.16 SDK root and `FFX` to the FidelityFX 2.4.0 `Kits/FidelityFX` directory. The [build workflow](../.github/workflows/build.yml) records the compiler and SDK archive pins. AMD headers are listed in [fsr_sdk_headers.sha256](../helper/fsr_sdk_headers.sha256). The source ZIP includes the shader sources, generator, checks, tests and packaging tools. It excludes vendor binaries, SDKs, personal captures and logs.
 
-1. Run `build.bat` in the repository root. It compiles the embedded World compute shaders and creates `build/dinput8.dll`.
-2. For the helper, unpack NVIDIA Streamline SDK 2.14.16 and AMD FSR SDK 2.4.0 headers. Set `STREAMLINE` to the unpacked Streamline SDK root, and `FFX` to the AMD SDK's `Kits/FidelityFX` directory. See `helper/build_helper.bat` and `helper/fsr_sdk_headers.sha256`.
-3. Run `helper\build_helper.bat` to create `helper/build/helper64.exe`.
-4. Compare the SHA-256 of each output to the corresponding root checksum file. Use the two matching binaries together.
-5. Run `build.bat test` and `build_gpu_tests.bat` on a Windows system with a compatible GPU. These synthetic tests do not establish real-world game performance or image quality.
+```powershell
+# From the extracted source only
+python -B tools/source_archive.py check-tree
+# From either a checkout or a checked source tree
+.\build.bat
+.\helper\build_helper.bat
+python -B tools/check_pair.py --strict --report build/pair-check.json
+python -B tests/run.py cpu
+python -B tests/run.py warp
+python -B tests/run.py gpu
+```
 
-The source archive and supplied binaries were checked against their hashes before this release. A new Windows compilation and in-game test were not performed in this workspace; the inherited CI job is provided for independent reproduction.
+Run commands separately and stop on failure. `build.bat test` builds the proxy and runs the CPU and hardware tests together. WARP is a separate software D3D11 pass. The generator compiles 35 programs with Windows `d3dcompiler_47.dll`. The reference compiler file version is 10.0.26100.10248. Different compiler bytes can affect reproduction. A normal candidate check reports differences for each binary. Strict checking requires both hashes to match. Keep the private release pins intact when investigating a mismatch.
 
-Do not commit proprietary SDK DLLs, build outputs or local game diagnostics into the source tree. The ready-to-install release package contains the supplied runtime files and associated notices.
+For vendor tests, close the game. These tests display synthetic scenes in foreground test windows. They use the newly built helper. Supply a local trusted World 23 or 24 package for the pinned libraries and license files. The fixture verifies the sources and preserves logs under `build`.
+
+```powershell
+.\build_gpu_tests.bat
+python -B tests/run_vendor.py C:\local\Arma3-World-24-Full.zip --suite smoke
+```
+
+Other suites are `world`, `switch`, `failure`, `fsr` and `multi`. Only run suites the hardware supports. To rebuild a personal ZIP, choose a new output filename outside the source tree.
+
+```powershell
+python -B tools/package.py build ..\Rebuilt.zip --runtime C:\local\Arma3-World-24-Full.zip
+python -B tools/package.py verify ..\Rebuilt.zip
+python -B tests/package_test.py --archive ..\Rebuilt.zip
+```
+
+The source snapshot can be created from a clean local checkout with `python -B tools/source_archive.py build ..\Local-source.zip`. GitHub push and PR checks have read-only access. Manual package validation and isolated release jobs require an explicitly approved revision and distribution permission. Public distribution is disabled by default. See [verification and release boundaries](testing.md#verification-and-release-boundaries).
+

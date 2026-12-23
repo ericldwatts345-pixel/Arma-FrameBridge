@@ -1,7 +1,4 @@
-# Builds dinput8.dll and helper\helper64.exe from this repository on GitHub's own machine, so nobody has to trust a
-# build made on the author's PC, and checks them: the builds are reproducible, so each SHA-256 must equal the one in
-# dinput8.dll.sha256 / helper64.exe.sha256 (the files in the released package). A mismatch fails the run.
-name: Build
+name: Build and verify
 
 on:
   push:
@@ -10,35 +7,43 @@ on:
   release:
     types: [published]
 
+# No token with write privileges in a job that checks out project code.
 permissions:
-  contents: write      # attach the DLL to a release
-  id-token: write      # signed build provenance (attestation)
-  attestations: write
-  artifact-metadata: write
+  contents: read
 
 jobs:
   build:
-    runs-on: windows-latest
+    runs-on: windows-2025
+    timeout-minutes: 35
+    outputs:
+      package_sha: ${{ steps.package.outputs.sha }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download the compiler (llvm-mingw 20261006)
+        id: compiler
         shell: pwsh
         run: |
           # pinned version and checksum, so the build always uses exactly this compiler
           $url = 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261006/llvm-mingw-20261006-ucrt-x86_64.zip'
           $sha = '317492c456aa27ee607a5919f1d2d38dcdc1112516a24d0bf4b00d078f52d17a'
-          Invoke-WebRequest $url -OutFile llvm.zip
-          $got = (Get-FileHash llvm.zip -Algorithm SHA256).Hash.ToLower()
+          $zip = "$env:RUNNER_TEMP\llvm.zip"
+          Invoke-WebRequest $url -OutFile $zip
+          $got = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
           if ($got -ne $sha) { throw "llvm.zip: checksum $got does not match $sha" }
-          Expand-Archive llvm.zip "$env:RUNNER_TEMP\llvm"
+          Expand-Archive $zip "$env:RUNNER_TEMP\llvm"
           Add-Content $env:GITHUB_PATH "$env:RUNNER_TEMP\llvm\llvm-mingw-20261006-ucrt-x86_64\bin"
 
-      - name: Build
+      - name: Build proxy and shaders
+        id: proxy
         shell: cmd
         run: build.bat
 
       - name: Download NVIDIA's Streamline SDK 2.14.16 and the AMD FSR SDK 2.4.0 headers (for the helper)
+        if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
+        id: sdk
         shell: pwsh
         run: |
           # pinned by SHA-256: the Streamline zip here, each FSR header in helper\fsr_sdk_headers.sha256
@@ -48,6 +53,7 @@ jobs:
           if ($got -ne '32041e51db0cab709a271b72a352281b690c2abbd669a827809401a5dd23956b') { throw "sl.zip: checksum $got" }
           New-Item -ItemType Directory "$env:RUNNER_TEMP\sl" | Out-Null
           tar -xf $sl -C "$env:RUNNER_TEMP\sl" include
+          if ($LASTEXITCODE) { throw "Streamline extraction failed" }
           "STREAMLINE=$env:RUNNER_TEMP\sl" >> $env:GITHUB_ENV
           $base = 'https://raw.githubusercontent.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/7539ae8b6568ad29ed78a753404351daf3b5cca7/Kits/FidelityFX'
           $ffx = "$env:RUNNER_TEMP\ffx"
@@ -63,49 +69,127 @@ jobs:
           "FFX=$ffx" >> $env:GITHUB_ENV
 
       - name: Build the helper
+        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+        id: helper
         shell: cmd
         run: helper\build_helper.bat
 
-      - name: SHA-256 of the helper and check against the released one
+      - name: Check both PE identities and reproduction hashes
+        if: ${{ !cancelled() && steps.compiler.outcome == 'success' }}
         shell: pwsh
         run: |
-          $h = (Get-FileHash helper\build\helper64.exe -Algorithm SHA256).Hash.ToLower()
-          $want = (Get-Content helper64.exe.sha256 -Raw).Trim().Split()[0].ToLower()
-          $ok = $h -eq $want
-          "### helper64.exe`nSHA-256: ``$h```n`nExpected: ``$want`` - " + ($(if ($ok) { 'matches the released helper' } else { '**DOES NOT MATCH**' })) |
-            Out-File $env:GITHUB_STEP_SUMMARY -Append
-          if (-not $ok) { throw "the build does not reproduce the released helper" }
+          $strict = @()
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -or $env:GITHUB_EVENT_NAME -eq 'release') { $strict += '--strict' }
+          New-Item -ItemType Directory -Force build | Out-Null
+          python -B tools/check_pair.py --report build/pair-check.json @strict
+          $code = $LASTEXITCODE
+          $data = Get-Content build/pair-check.json -Raw | ConvertFrom-Json
+          foreach ($name in 'dinput8.dll','helper64.exe') {
+            $item = $data.$name
+            $state = if ($item.error) { $item.error } elseif ($item.matches) { 'matched' } else { 'different' }
+            "$name  $state  $($item.sha256)  expected $($item.baseline)" | Add-Content $env:GITHUB_STEP_SUMMARY
+            '' | Add-Content $env:GITHUB_STEP_SUMMARY
+          }
+          exit $code
+      - name: Retain reproduction report independently
+        if: ${{ !cancelled() && hashFiles('build/pair-check.json') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: reproduction
+          path: build/pair-check.json
+          if-no-files-found: error
+      - name: Run CPU, protocol, installer and parser tests
+        if: ${{ !cancelled() && steps.proxy.outcome == 'success' }}
+        run: python -B tests/run.py cpu
+      - name: Run software D3D11 shader and lifetime tests
+        if: ${{ !cancelled() && steps.proxy.outcome == 'success' }}
+        run: python -B tests/run.py warp
+      - name: Compile hardware integration fixtures
+        if: ${{ !cancelled() && steps.proxy.outcome == 'success' }}
+        shell: cmd
+        run: build_gpu_tests.bat
 
-      - name: SHA-256 and check against the released DLL
+      # Disabled by default. Require written permissions covering the mod and vendor components.
+      # A manual run on the approved revision validates the ZIP without publishing or attesting.
+      - name: Assemble and verify the authorized package
+        id: package
+        if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.tag_name == 'world-24')) && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
         shell: pwsh
+        env:
+          VENDOR_URL: ${{ secrets.WORLD24_VENDOR_URL }}
         run: |
-          $h = (Get-FileHash build\dinput8.dll -Algorithm SHA256).Hash.ToLower()
-          $want = (Get-Content dinput8.dll.sha256 -Raw).Trim().Split()[0].ToLower()
-          "SHA-256 of dinput8.dll: $h"
-          "expected (dinput8.dll.sha256): $want"
-          $ok = $h -eq $want
-          "### dinput8.dll`nSHA-256: ``$h```n`nExpected: ``$want`` - " + ($(if ($ok) { 'matches the released DLL' } else { '**DOES NOT MATCH**' })) |
-            Out-File $env:GITHUB_STEP_SUMMARY -Append
-          if (-not $ok) { throw "the build does not reproduce the released DLL" }
-
-      - uses: actions/upload-artifact@v4
+          if ($env:VENDOR_URL -notmatch '^https://') { throw "Missing approved HTTPS archive" }
+          $vendor = "$env:RUNNER_TEMP\vendor.zip"
+          Invoke-WebRequest $env:VENDOR_URL -OutFile $vendor
+          $file = 'build/Arma3-World-24-Full.zip'
+          python -B tools/package.py build $file --runtime $vendor
+          if ($LASTEXITCODE) { throw "Assembly failed" }
+          python -B tools/package.py verify $file
+          if ($LASTEXITCODE) { throw "Package verification failed" }
+          python -B tests/package_test.py --archive $file
+          if ($LASTEXITCODE) { throw "Installer verification failed" }
+          $sha = (Get-FileHash $file -Algorithm SHA256).Hash
+          "sha=$sha" >> $env:GITHUB_OUTPUT
+          "Verified $file at $env:GITHUB_SHA with SHA-256 $sha" >> $env:GITHUB_STEP_SUMMARY
+      - name: Retain the verified release input
+        if: ${{ steps.package.outcome == 'success' && github.event_name == 'release' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dinput8
-          path: |
-            build/dinput8.dll
-            helper/build/helper64.exe
+          name: verified-world-24
+          path: build/Arma3-World-24-Full.zip
+          if-no-files-found: error
+          retention-days: 1
 
-      - name: Attest build provenance
-        if: github.event_name != 'pull_request'
-        uses: actions/attest@v4
+  attest:
+    needs: build
+    if: ${{ github.event_name == 'release' && github.event.release.tag_name == 'world-24' && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - name: Require GitHub.com public or an explicitly eligible private repository
+        if: ${{ github.server_url != 'https://github.com' || (github.event.repository.private && vars.WORLD24_PRIVATE_ATTESTATION != 'true') }}
+        shell: pwsh
+        run: throw "Provenance is required. Verify repository eligibility before publishing."
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          subject-path: |
-            build/dinput8.dll
-            helper/build/helper64.exe
+          name: verified-world-24
+      - name: Require the exact package tested by the read-only build
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.build.outputs.package_sha }}
+        run: |
+          $file = 'Arma3-World-24-Full.zip'
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:EXPECTED) { throw "Package mismatch" }
+      - name: Attest the verified ZIP
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: Arma3-World-24-Full.zip
 
-      - name: Attach to the release
-        if: github.event_name == 'release'
+  attach:
+    needs: [build, attest]
+    if: ${{ github.event_name == 'release' && github.event.release.tag_name == 'world-24' && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
+    runs-on: windows-2025
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: verified-world-24
+      - name: Require the exact package tested by the read-only build
+        shell: pwsh
+        env:
+          EXPECTED: ${{ needs.build.outputs.package_sha }}
+        run: |
+          $file = 'Arma3-World-24-Full.zip'
+          if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:EXPECTED) { throw "Package mismatch" }
+      - name: Attach once without replacing any asset
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "${{ github.event.release.tag_name }}" build\dinput8.dll helper\build\helper64.exe --clobber
+        run: gh release upload world-24 Arma3-World-24-Full.zip --repo $env:GITHUB_REPOSITORY

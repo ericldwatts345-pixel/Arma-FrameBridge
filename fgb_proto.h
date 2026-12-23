@@ -11,7 +11,7 @@
 #pragma once
 #include <stdint.h>
 
-#define FGB_PROTO 4
+#include "protocol_version.h"
 #define FGB_QUIT 0xFFFFFFFFu
 #define FGB_CAP_PRESET 1u   /* sr_preset is applied (Rome 2 add-on version 2, Attila add-on version 5) */
 #define FGB_CAP_HUD_POST 2u /* hud_post is applied (Rome 2 add-on version 4, Attila add-on version 6) */
@@ -95,6 +95,19 @@ typedef struct {
 // A covered frame still renders SR. Only an opted-in helper interprets
 // scene=2 as a temporary FG pause. Legacy endpoints keep 0/1 semantics.
 #define FGB_CAP_OVERLAY 256u
+#define FGB_CAP_ACK 512u
+/* 1024 is FGB_CAP_PROFILE. The following describe the adapter query,
+   including a deliberate choice of AMD FG on an NVIDIA device. */
+#define FGB_CAP_NV_QUERIED 2048u
+#define FGB_CAP_NV_SR 4096u
+#define FGB_CAP_NV_FG 8192u
+// Both vendors accept a shown-frame interval. Auto is off during
+// suspension. Keep the original real-frame target for a fixed limit.
+static inline uint32_t fgb_paused_limit(uint32_t limit,uint32_t fg,int automatic){
+    if(automatic)return 0;
+    if(fg>3 || limit>UINT32_MAX/(fg+1))return 0;
+    return limit*(fg+1);
+}
 enum { FGB_NO_SCENE=0, FGB_SCENE=1, FGB_COVERED=2 };
 #define FGB_DISPLAY_MAGIC 0x44535031u
 typedef struct { uint32_t fg,vsync_off,limit_us; } FgbDisplay;

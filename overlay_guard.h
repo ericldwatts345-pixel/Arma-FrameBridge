@@ -1,27 +1,5 @@
+#include "shaders/overlay.h"
 #pragma once
-
-static const char overlay_src[]=
-    "Texture2D<float4> before:register(t0),hud:register(t1),shown:register(t2);\n"
-    "RWTexture2D<uint> sampleCounts:register(u0);\n"
-    "groupshared uint stats[7];\n"
-    "// One small dispatch per rendered scene. A scope/NVG vignette can cover\n"
-    "// the outside, a panel can cover the middle. Require both and real changes.\n"
-    "[numthreads(16,16,1)] void coverage(uint3 t:SV_GroupThreadID,uint lane:SV_GroupIndex){\n"
-    "    if(lane<7)stats[lane]=0;\n"
-    "    GroupMemoryBarrierWithGroupSync();\n"
-    "    uint2 size;shown.GetDimensions(size.x,size.y);\n"
-    "    uint2 p=uint2((t.xy+.5)*(size/16.));\n"
-    "    float4 ui=hud[p];\n"
-    "    float3 gap=abs(before[p].rgb-shown[p].rgb);\n"
-    "    if(ui.a>.91){\n"
-    "        InterlockedAdd(stats[0],1);\n"
-    "        if(any(gap>7./255.))InterlockedAdd(stats[1],1);\n"
-    "        if(all(t.xy>=4) && all(t.xy<12))InterlockedAdd(stats[2],1);\n"
-    "        InterlockedAdd(stats[3+(t.x>>3)+2*(t.y>>3)],1);\n"
-    "    }\n"
-    "    GroupMemoryBarrierWithGroupSync();\n"
-    "    if(lane<7)sampleCounts[uint2(lane,0)]=stats[lane];\n"
-    "}\n";
 
 // Coverage is delayed evidence. Retire only ready staging slots and drop
 // stale samples. Never make the render thread wait for a classification.
@@ -65,7 +43,7 @@ static int overlay_init(void){
       FAILED(ID3D11Device_CreateUnorderedAccessView(g_dev,(ID3D11Resource*)overlayGuard.counts,NULL,&overlayGuard.out)))goto fail;
     d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     for(int i=0;i<4;i++)if(FAILED(ID3D11Device_CreateTexture2D(g_dev,&d,NULL,&overlayGuard.read[i])))goto fail;
-    if(g_log)g_log("World 23 full-screen overlay detection ready");
+    if(g_log)g_log("World 24 full-screen overlay detection ready");
     return 1;
 fail:
     if(overlayGuard.cs)ID3D11ComputeShader_Release(overlayGuard.cs);
@@ -75,7 +53,7 @@ fail:
     if(overlayGuard.out)ID3D11UnorderedAccessView_Release(overlayGuard.out);
     for(int i=0;i<4;i++)if(overlayGuard.read[i])ID3D11Texture2D_Release(overlayGuard.read[i]);
     memset(&overlayGuard,0,sizeof overlayGuard);overlayGuard.disabled=1;
-    if(g_log)g_log("World 23 overlay detection unavailable, keeping normal FG");
+    if(g_log)g_log("World 24 overlay detection unavailable, keeping normal FG");
     return 0;
 }
 static int overlay_supported(void){
@@ -88,7 +66,7 @@ static void overlay_sample(ID3D11ShaderResourceView *scene){
     if(overlayGuard.pending[slot] || !overlay_init())return;
     WorldBindings b;
     world_begin(&b);
-    ID3D11ShaderResourceView *in[3]={scene,overlayGuard.layer,overlayGuard.final};
+    ID3D11ShaderResourceView *in[3]={scene,frame_coverage?frame_coverage:overlayGuard.layer,overlayGuard.final};
     ID3D11DeviceContext_CSSetShaderResources(g_ctx,0,3,in);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx,0,1,&overlayGuard.out,NULL);
     ID3D11DeviceContext_CSSetShader(g_ctx,overlayGuard.cs,NULL,0);
@@ -117,7 +95,7 @@ static int overlay_poll(void){
     if(before!=s->active){
         g_reset_next=1;
         if(g_log && (++overlayGuard.toggles<32 || overlayGuard.toggles%100==0))
-            g_log("World 23 overlay %s at frame %u: opaque %u/256, changed %u, center %u/64",
+            g_log("World 24 overlay %s at frame %u: opaque %u/256, changed %u, center %u/64",
                 s->active?"suspends FG":"resumes FG",g_n,s->coverage,s->changed,s->center);
     }
     return s->active;

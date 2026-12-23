@@ -20,6 +20,7 @@ BEGIN
             VALUE "CompanyName",      "JGdaCaesar"
             VALUE "FileDescription",  "Upscaling and Framegen for Arma 3 (Arma 3 mod; forwards DirectInput8Create to Windows)"
             VALUE "FileVersion",      MOD_VERSION_STR
+            VALUE "BridgeProtocol",   FGB_PROTO_STR
             VALUE "InternalName",     "Arma3UpscalingFramegen"
             VALUE "LegalCopyright",   "JGdaCaesar. Source: github.com/JSa25/Arma3UpscalingFramegen"
             VALUE "OriginalFilename", "dinput8.dll"

@@ -1,7 +1,8 @@
 build/
+__pycache__/
+*.pyc
 
-# Local build outputs and diagnostics
-helper/build/
+# Local packages, logs and player captures
 World*-*/
 arma3dlss.log
 *.zip

@@ -15,7 +15,7 @@ int ffx_sr_dispatch(ID3D12GraphicsCommandList *cl, ID3D12Resource *color, ID3D12
                     uint32_t rw, uint32_t rh, float jx, float jy, int reset, const CamVp *cam, float dt_ms);
 /* frame generation: AMD's swapchain (replaces the DXGI one on hwnd) + the frame generation context */
 IDXGISwapChain4 *ffx_fg_create(ID3D12Device *dev, ID3D12CommandQueue *queue, IDXGIFactory *fac, HWND hwnd, uint32_t w, uint32_t h,
-                               DXGI_FORMAT bb_fmt, DXGI_FORMAT hud_fmt, uint32_t buffers);
+                               DXGI_FORMAT bb_fmt, DXGI_FORMAT hud_fmt, uint32_t buffers, bool tearing);
 /* per presented frame, before Present, on the present command list: configure (HUD-less image for the UI) + prepare
    (depth and motion vectors, inputs in GENERIC_READ). on = 0: frame generation off for this frame */
 int ffx_fg_frame(ID3D12GraphicsCommandList *cl, uint64_t frame_id, int on, ID3D12Resource *hudless, ID3D12Resource *depth,
