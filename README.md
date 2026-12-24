@@ -8,7 +8,7 @@ Arma FrameBridge is a substantial rework of the renderer bridge, motion reconstr
 
 ## Download status
 
-Download **Arma-FrameBridge-v1.0-DragDrop.zip** from [v1.0](../../releases/tag/v1.0). The release includes the complete verified Windows x64 installation package and its checksum.
+Download **Arma-FrameBridge-v1.0.zip** from [v1.0](../../releases/tag/v1.0). The release includes the complete verified Windows x64 installation package and its checksum.
 
 Do not mix DLLs, helpers, or runtime folders from different builds. GitHub’s automatic source archives are not installable game packages.
 
