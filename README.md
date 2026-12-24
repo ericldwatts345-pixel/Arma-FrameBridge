@@ -2,7 +2,7 @@
 
 NVIDIA DLSS / DLAA, AMD FidelityFX Super Resolution (FSR), and frame generation for Arma 3 on Windows x64.
 
-**Public release v1.0** · Internal version 1.0.1 beta · Bridge protocol 4
+**Public release v1.0**
 
 Arma FrameBridge is a substantial rework of the renderer bridge, motion reconstruction, presentation lifecycle, diagnostics, and packaging. It builds on JGdaCaesar’s original Arma 3 upscaling and frame generation mod.
 
