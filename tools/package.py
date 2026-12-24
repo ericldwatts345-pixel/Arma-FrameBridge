@@ -71,19 +71,14 @@ def vendor_files(source):
 
 def runtime(source, candidate=False):
     payload = vendor_files(source)
-    rev, dirty = package_id(candidate)
-    details = [f"Source revision: {rev}", f"Build: {'candidate' if candidate else 'verified'}"]
-    if dirty:
-        details.append("Modified working tree")
+    package_id(candidate)
     for name, path in NAMES.items():
         info = inspect_image(path, name)
         require(candidate or info["matches"], "Unreproduced build " + name)
-        details.append(f"{name} SHA-256: {info['sha256']}")
         data = path.read_bytes()
         require(digest(data) == info["sha256"], "Binary changed during packaging")
         payload[name if name.endswith(".dll") else "FrameBridge/" + name] = data
-    payload["README.txt"] = crlf(INPUT / "README.txt") + (
-        "\r\nBuild information\r\n" + "\r\n".join(details) + "\r\n").encode("ascii")
+    payload["README.txt"] = crlf(INPUT / "README.txt")
     payload["FrameBridge/licenses/Arma3UpscalingFramegen.txt"] = (ROOT / "LICENSE").read_bytes()
     payload["FrameBridge/settings.txt"] = SETTINGS
     require(len(payload) == 21, "Unexpected payload size")

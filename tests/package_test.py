@@ -51,8 +51,8 @@ def main():
         with zipfile.ZipFile(archive) as z:
             z.extractall(game, sorted(expected - {"README.txt"}))
         for name in ("dinput8.dll", "FrameBridge/helper64.exe"):
-            pkg.require(pkg.digest((game / name).read_bytes()).encode() in files["README.txt"],
-                        "Missing binary hash")
+            pkg.require((game / name).read_bytes() == files[name], "Binary mismatch")
+        pkg.require(files["README.txt"] == pkg.crlf(pkg.INPUT / "README.txt"), "Unexpected README content")
         settings = Path("FrameBridge/settings.txt")
         (game / settings).write_bytes(b"custom")
         for name in ("dinput8.dll", "FrameBridge"):

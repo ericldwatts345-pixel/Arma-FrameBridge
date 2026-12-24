@@ -2,7 +2,7 @@
 
 ## v1.0 · 23 December 2026
 
-Public release `v1.0`. Internal binary version `1.0.1 beta`, Windows file version `1.0.1.24`, bridge protocol `4`, historical Workshop update sequence `2`. `the Build information section of the ZIP README.txt` identifies the exact source revision, proxy and helper hashes. `source.json` identifies the matching source tree.
+Public release `v1.0`. Internal binary version `1.0.1 beta`, Windows file version `1.0.1.24`, bridge protocol `4`, historical Workshop update sequence `2`. The release notes identify the packaging revision and ZIP checksum. `source.json` identifies the matching source tree.
 
 * The game and helper check queue submission, display and retirement separately. F11 switches can continue presenting game frames during startup. Input returns immediately on shutdown. Abandoned waits, unsupported buffers and partial initialization have explicit fallback paths.
 * Corrected below-native depth mapping, pre-draw HUD depth and stencil handling, deferred buffer ownership, repeated-mesh matching, ordered feedback and settings changes at frame boundaries.

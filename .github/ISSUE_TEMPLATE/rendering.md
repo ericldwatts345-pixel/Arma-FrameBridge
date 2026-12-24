@@ -6,7 +6,7 @@ title: "[World] "
 
 ## Setup
 
-* World number, source revision and both SHA-256 values from the Build information section of the ZIP README.txt
+* Release version or source revision and ZIP checksum, if available
 * Arma build and platform, Windows version, GPU, driver and monitor refresh
 * Output and observed render dimensions, Sampling, FSAA, PPAA, upscaler, preset, sharpening and motion mode
 * Requested FG, actual backend, observed multiplier or suspension, V-Sync, cap and whether capture history was recording
