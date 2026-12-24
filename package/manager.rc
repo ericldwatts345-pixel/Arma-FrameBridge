@@ -10,7 +10,7 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "World 24 offline installer and rollback"
+            VALUE "FileDescription", "World 24 verification, removal and rollback"
             VALUE "FileVersion", MOD_VERSION_STR
             VALUE "OriginalFilename", "WorldManager.exe"
             VALUE "ProductName", "Arma 3 World 24 local test package"

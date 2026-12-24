@@ -3,7 +3,7 @@
 // its own transaction. No replace flag, recursive deletion or file pruning.
 static const wchar_t pending[]=L"pending.dat",complete[]=L"complete.dat";
 typedef struct {Path root,old,stage; int from,to;} Change;
-typedef enum {VERIFY,INSTALL,REMOVE,ROLLBACK} Action;
+typedef enum {VERIFY,REMOVE,ROLLBACK} Action;
 
 static int read_change(const Path *dir,const wchar_t *name,Change *tx){
     Path p;
@@ -65,15 +65,9 @@ static int undo(const Path *game,const Change *tx){
     return 1;
 }
 
-static int activate(const Path *game,const Change *tx,const Inventory *inv,int upgrade){
+static int activate(const Path *game,const Change *tx,const Inventory *inv){
     if(tx->from && (!component(game,&tx->old,0) || !component(game,&tx->old,1) ||
                    identify(&tx->old)!=tx->from))return 0;
-    if(upgrade && tx->from){
-        // A settings edit during staging must not silently lose the race.
-        if(*inv->config_hash){
-            if(!matches(&tx->old,settings,inv->config_hash))return 0;
-        }else if(exists_at(&tx->old,settings,0)!=ABSENT)return 0;
-    }
     if(tx->to && (!component(&tx->stage,game,1) || !component(&tx->stage,game,0) ||
                  !verify_files(game,inv)))return 0;
     return identify(game)==tx->to && rename_record(tx,pending,complete);
@@ -129,10 +123,10 @@ static int change(Action action,const Path *game,const Path *store,const Path *p
             return problem(L"Incomplete or unrelated backup",recent.name);
         source=&prior.old;
         tx.to=prior.from;
-    }else tx.to=24;
+    }else return 0;
 
     Inventory inv;
-    if(tx.to && !plan(&inv,source,tx.to,action==ROLLBACK))return 0;
+    if(tx.to && !plan(&inv,source,tx.to))return 0;
     FILETIME now;GetSystemTimeAsFileTime(&now);
     unsigned long long tick=((unsigned long long)now.dwHighDateTime<<32)|now.dwLowDateTime;
     if(last==UINT64_MAX)return problem(L"Backup index exhausted",store->name);
@@ -143,7 +137,7 @@ static int change(Action action,const Path *game,const Path *store,const Path *p
         !new_folder(&tx.root,L"stage",&tx.stage))return 0;
     if(tx.to && !stage_files(&tx.stage,pkg,source,&inv))return 0;
     if(identify(game)!=tx.from || !prepare_record(&tx))return 0;
-    if(!activate(game,&tx,&inv,action==INSTALL)){
+    if(!activate(game,&tx,&inv)){
         if(!undo(game,&tx))problem(L"Recovery pending. Keep Arma closed and use Rollback",tx.root.name);
         return 0;
     }

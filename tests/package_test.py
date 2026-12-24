@@ -1,4 +1,4 @@
-"""Run offline installer fixtures on disposable folders, never on a game."""
+"""Run drag-and-drop fixtures on disposable folders, never on a game."""
 import argparse
 import ctypes
 from ctypes import wintypes
@@ -11,7 +11,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from package import build_manager, manifest, SETTINGS, INPUT, digest, require
+from package import assemble, PREFIX, manifest, SETTINGS, INPUT, digest, require
 
 DLL = "dinput8.dll"
 HELPER = "FrameBridge/helper64.exe"
@@ -25,11 +25,11 @@ def mock_archive(root):
         "FrameBridge/build.json", "FrameBridge/licenses/Arma3UpscalingFramegen.txt"]
     files = {name: name.encode() for name in names}
     files[SET] = SETTINGS
-    for name, data in files.items():
-        p = root / "Payload" / name
+    for name, data in assemble(files).items():
+        p = root / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(data)
-    (root / "WorldManager.exe").write_bytes(build_manager(files))
+
 
 
 def game_folder(root, case):
@@ -72,19 +72,29 @@ def with_locked(path, action):
         k.CloseHandle(handle)
 
 
+def copy_pair(root, game):
+    payload = root / PREFIX
+    require({p.name for p in payload.iterdir()} == {DLL, "FrameBridge"}, "Unexpected drop contents")
+    shutil.copytree(payload, game, dirs_exist_ok=True)
+
+
 def manager_tests(tmp, root):
     game = game_folder(tmp, "Arma 3 [test] \u00e9")
     invoke(root, "verify")
-    invoke(root, "install", game)
+    require(not (root / "Install.cmd").exists(), "Installer shipped")
+    require(subprocess.run([root / "WorldManager.exe", "install", game], capture_output=True).returncode == 2,
+            "Installer still enabled")
+    expect(game, False)
+    copy_pair(root, game)
     expect(game, True)
     require((game / SET).read_bytes() == SETTINGS, "Package settings")
     (game / SET).write_bytes(CUSTOM)
     (game / "FrameBridge/source.txt").write_bytes(b"workshop_item=123\n")
     (game / "FrameBridge/custom.bin").write_bytes(b"Personal")
-    invoke(root, "install", game)
-    expect(game, True)
-    require((game / SET).read_bytes() == CUSTOM and not (game / "FrameBridge/source.txt").exists(),
-            "Settings or Workshop enrollment")
+    invoke(root, "uninstall", game)
+    expect(game, False)
+    invoke(root, "rollback", game)
+    require(not (game / "FrameBridge/source.txt").exists(), "Restored Workshop marker")
     extras = list(game.glob("WorldBackups/W24-*/previous/FrameBridge/custom.bin"))
     require(len(extras) == 1 and extras[0].read_bytes() == b"Personal", "Lost extras")
     require((extras[0].parent / "source.txt").exists(), "Lost Workshop marker")
@@ -95,46 +105,46 @@ def manager_tests(tmp, root):
     require((game / SET).read_bytes() == CUSTOM, "Rollback lost settings")
     invoke(root, "rollback", game)
     expect(game, False)
-    print("Install, upgrade, uninstall, rollback twice, custom settings, extras, marker and .old passed")
+    print("Manual copy, uninstall, rollback twice, custom settings, extras, marker and .old passed")
 
     absent = game_folder(tmp, "no-settings")
-    invoke(root, "install", absent)
+    copy_pair(root, absent)
     (absent / SET).rename(tmp / "held-settings")
     invoke(root, "uninstall", absent)
     invoke(root, "rollback", absent)
     require(not (absent / SET).exists(), "Restored defaults over missing settings")
     (absent / SET).write_bytes(b"")
-    invoke(root, "install", absent)
+    invoke(root, "uninstall", absent)
+    invoke(root, "rollback", absent)
     require(not (absent / SET).read_bytes(), "Lost empty settings")
     print("Missing and empty settings restored exactly")
 
     # Deliberately lock the old proxy against renaming on a verified install.
     locked = game_folder(tmp, "locked")
-    invoke(root, "install", locked)
+    copy_pair(root, locked)
     with_locked(locked / DLL, lambda: invoke(root, "uninstall", locked, False))
     expect(locked, True)
     require(len(list(locked.glob("WorldBackups/*/restored.dat"))) == 1, "Failed to unwind a locked update")
-    with_locked(locked / "arma3_x64.exe", lambda: invoke(root, "install", locked, False))
-    require(len(list(locked.glob("WorldBackups/*/complete.dat"))) == 1, "Busy game altered")
+    with_locked(locked / "arma3_x64.exe", lambda: invoke(root, "uninstall", locked, False))
+    require(len(list(locked.glob("WorldBackups/*/complete.dat"))) == 0, "Busy game altered")
     print("Locked activation and game exclusion passed")
 
     foreign = game_folder(tmp, "foreign")
     (foreign / DLL).write_bytes(b"Unknown")
-    invoke(root, "install", foreign, False)
+    invoke(root, "uninstall", foreign, False)
     (foreign / "FrameBridge").mkdir()
     (foreign / HELPER).write_bytes(b"Something else")
-    invoke(root, "install", foreign, False)
     invoke(root, "uninstall", foreign, False)
     require((foreign / DLL).read_bytes() == b"Unknown" and (foreign / HELPER).read_bytes() == b"Something else"
             and not (foreign / "WorldBackups").exists(), "Changed unrelated files")
-    shutil.copyfile(root / "Payload" / DLL, foreign / DLL)
-    invoke(root, "install", foreign, False)
+    shutil.copyfile(root / PREFIX / DLL, foreign / DLL)
+    invoke(root, "uninstall", foreign, False)
     require((foreign / HELPER).read_bytes() == b"Something else", "Replaced an unknown helper")
 
-    payload = root / "Payload"
+    payload = root / PREFIX
     original = (payload / SET).read_bytes()
     (payload / SET).write_bytes(original + b"extra")
-    invoke(root, "install", game, False)
+    invoke(root, "verify", success=False)
     expect(game, False)
     (payload / SET).write_bytes(original)
     unexpected = payload / "FrameBridge/unlisted.dll"
@@ -150,7 +160,7 @@ def manager_tests(tmp, root):
 
 
 def interrupted(tmp, root):
-    payload = root / "Payload"
+    payload = root / PREFIX
     for step in range(5):
         game = game_folder(tmp, "interrupt" + str(step))
         shutil.copyfile(payload / DLL, game / DLL)
@@ -167,7 +177,7 @@ def interrupted(tmp, root):
             require((a / name).resolve().is_relative_to(tmp) and (b / name).resolve().is_relative_to(tmp),
                     "Non-local transaction")
             (a / name).rename(b / name)
-        invoke(root, "install", game, False)
+        invoke(root, "uninstall", game, False)
         if step == 4:
             original = (game / DLL).read_bytes()
             (game / DLL).write_bytes(b"New owner")
@@ -193,19 +203,17 @@ def previous(tmp, root, source):
     (target / SET).write_bytes(CUSTOM)
     (target / "FrameBridge/uninstall.bat").write_bytes(b"legacy")
     (target / "FrameBridge/source.txt").write_bytes(b"workshop_item=123")
-    invoke(root, "install", target)
-    require((target / SET).read_bytes() == CUSTOM, "Lost World 23 settings")
-    (target / SET).write_bytes(SETTINGS)
-    invoke(root, "rollback", target)
+    invoke(root, "uninstall", target, False)
     for name in pins:
         require(digest((target / name).read_bytes()) == pins[name], "World 23 hash mismatch")
-    require((target / SET).read_bytes() == CUSTOM and not (target / "FrameBridge/source.txt").exists() and
-            not (target / "FrameBridge/uninstall.bat").exists(), "Wrong rollback state")
-    print("World 23 upgrade, exact binary and settings rollback with legacy controls excluded passed")
+    require((target / SET).read_bytes() == CUSTOM and (target / "FrameBridge/source.txt").exists(),
+            "Changed World 23 files")
+    print("World 23 removal refused")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--candidate", action="store_true")
     parser.add_argument("--archive", type=Path)
     parser.add_argument("--previous", type=Path)
     args = parser.parse_args()
@@ -217,7 +225,7 @@ def main():
         root = tmp / "archive"
         if args.archive:
             from package import assemble, runtime, verify_zip
-            files = assemble(runtime(args.archive))
+            files = assemble(runtime(args.archive, args.candidate))
             verify_zip(args.archive, files)
             for rel, data in files.items():
                 dest = root / rel

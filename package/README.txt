@@ -1,27 +1,31 @@
 Arma FrameBridge
  Public release v1.0 | Internal 1.0.1 beta | Personal use only
 
-Install and upgrade
+Drag-and-drop installation
 
-1. Exit Arma 3 and the helper. Extract this ZIP to a new folder outside
-   the game. Keep the extracted folder for repair, rollback and removal.
-2. Run Verify.cmd, then Install.cmd. For another Steam library, open
-   PowerShell in this folder and supply the actual game directory.
+1. Close Arma 3 and helper64.exe. In Steam, right-click Arma 3 and choose
+   Manage > Browse local files. Find arma3_x64.exe in that folder.
 
-   .\WorldManager.exe install 'D:\SteamLibrary\steamapps\common\Arma 3'
+2. If dinput8.dll or FrameBridge is already there, stop. Never overwrite
+   another mod's files or merge folders. For a known FrameBridge upgrade,
+   move BOTH old items to a new backup folder outside Arma 3 first.
+   Manual copying creates no automatic backup or rollback record.
 
-   The manager checks the package, stages everything in the game folder,
-   and checks the files again after activation. It recognizes the local
-   preceding supported and current pairs by hash and stops for an unknown proxy, a mixed
-   pair or an unrelated FrameBridge. It keeps your settings.txt and moves
-   the old pair, extra files and Workshop metadata into WorldBackups.
-   Changes require write access to the game directory. It never replaces
-   dinput8.dll.old, deletes backups, or enrolls you in Workshop updates.
+3. Open the ZIP and open "Copy into Arma 3". Drag BOTH items directly
+   next to arma3_x64.exe. Leave all other files outside the game.
 
-3. Start 64-bit Arma 3 with BattlEye disabled. Use local single-player or
+       Arma 3\arma3_x64.exe
+       Arma 3\dinput8.dll
+       Arma 3\FrameBridge\helper64.exe
+
+   If dragging from an extracted folder, hold Ctrl to copy. Keep the ZIP.
+   To reuse your preferences, copy only your saved FrameBridge\settings.txt
+   over the new settings file. Leave old DLLs and source.txt behind.
+
+4. Start 64-bit Arma 3 with BattlEye disabled. Use local single-player or
    the editor. Keep BattlEye off throughout. The proxy checks at startup
    only. Do not use this build on protected servers.
-4. Start with Sampling 100%, FSAA and PPAA off. Check arma3dlss.log for
+5. Start with Sampling 100%, FSAA and PPAA off. Check arma3dlss.log for
    successful initialization and use F11 to check the effective settings. If automatic
    Sampling is unavailable use Arma's own video settings. Sampling below
    100% requires upscaling. Sampling above 100% disables reconstruction.
@@ -58,29 +62,22 @@ run are available. Check the capture status before relying on the files.
 
 Removal and recovery
 
-Close the game. Run Uninstall.cmd to move this installed pair and the
-whole runtime folder into WorldBackups. Run Rollback.cmd to undo the
-most recent completed transaction, including an uninstall. After an
-interruption, Rollback first repairs the pending transaction. Keep Arma
-closed until verification succeeds. Retain the backup named in the log.
-For another library, use the same folder argument as during installation.
+Close Arma and the helper. Extract the full ZIP outside the game.
+Run Uninstall.cmd for the default Steam library. For a different library,
+open PowerShell in the extracted folder and use the actual game path.
 
-   .\WorldManager.exe rollback 'D:\SteamLibrary\steamapps\common\Arma 3'
    .\WorldManager.exe uninstall 'D:\SteamLibrary\steamapps\common\Arma 3'
 
-Rollback stages only the known binaries, licensed components and saved
-settings. Other files stay in the backup. A rollback to the preceding supported build omits the
-old uninstall script and Workshop marker. It retains the original files
-in the backup. Keep using this package's manager for a future upgrade.
+Uninstall moves the recognized World 24 pair and runtime folder into
+WorldBackups. Rollback.cmd can undo the latest manager transaction or
+recover an interrupted one. For a different library use
 
-Manual alternative
+   .\WorldManager.exe rollback 'D:\SteamLibrary\steamapps\common\Arma 3'
 
-With Arma closed, verify SHA256SUMS.txt, then move both dinput8.dll and
-FrameBridge to an empty backup folder outside the game. Stop if another
-mod owns the proxy. Copy the whole Payload\FrameBridge directory next to
-arma3_x64.exe. Restore just your saved FrameBridge\settings.txt if wanted.
-Copy Payload\dinput8.dll last. Never merge folders or restore a Workshop
-source.txt. For manual removal move both items to a fresh backup folder.
+Rollback needs the complete extracted package. It restores known files
+and saved settings. Extra files stay in the backup. Verify.cmd checks
+the extracted package only. To undo a manual upgrade, move the current
+pair out of the game and restore both items from your own backup.
 
 The original license and third-party notices are under FrameBridge\licenses.
 No permission to publish or redistribute this modification is granted.

@@ -26,7 +26,7 @@ After the synthetic tests, the repository owner reported playing current release
 
 ## First play test
 
-Use the [single installation guide](../package/README.txt). Keep a known-good backup. Confirm successful initialization and the actual upscaler and FG backend in the log. Leave other settings fixed between passes. Start at 100% Sampling, World motion, native AA and sharpening off. F11 **Auto setup** is a hardware recommendation that can switch to Full and Medium. It is distinct from the shipped profile. A valid existing settings file is preserved.
+Use the [single installation guide](../package/README.txt). Keep a known-good backup. Confirm successful initialization and the actual upscaler and FG backend in the log. Leave other settings fixed between passes. Start at 100% Sampling, World motion, native AA and sharpening off. F11 **Auto setup** is a hardware recommendation that can switch to Full and Medium. It is distinct from the shipped profile. Back up and restore settings.txt manually when upgrading.
 
 1. With capture history off, fly the same daylight passenger route. Watch the rotor against the sky and trees, then look across the door strut, pilot and seats. Compare the same camera movements with FG off and 2×. Brief high-speed blades may still break up.
 2. Walk beside a moving escort, switch weapons, enter and leave the optic, and pan past wire and vehicle antennas in both directions. Repeat a short section at night. Include one fast turn into glare.

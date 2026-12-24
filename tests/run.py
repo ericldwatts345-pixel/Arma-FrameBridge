@@ -16,7 +16,7 @@ RENDER = [*SHADERS, "-ld3d11", "-lgdi32"]
 LINK = ["fgpanel.c", "armarender.c", *RENDER, "-ldxgi"]
 FULL = ["fgbridge.c", *LINK]
 CPU = ["protocol", "submit", "armarender", "lifecycle", "bootstrap", "publisher",
-       "installer", "benchmark", "programs"]
+       "package", "benchmark", "programs"]
 DEVICE = ["world", "render", "motion_lifetime"]
 GPU = [*DEVICE, "bridgeprobe", "bridgelive", "bridgelive_sampling"]
 
@@ -55,8 +55,8 @@ def version_fixtures():
 
 
 def check(case, warp=False):
-    if case in ("installer", "benchmark"):
-        run(sys.executable, "-B", "tests/package_test.py" if case == "installer" else "tests/test_benchmark.py")
+    if case in ("package", "benchmark"):
+        run(sys.executable, "-B", "tests/package_test.py" if case == "package" else "tests/test_benchmark.py")
         return
     flags = ["-O2", "-Wall", "-static"]
     flags.append("-DFGB_RELEASE" if case == "bootstrap" else "-DFGB_DEV")

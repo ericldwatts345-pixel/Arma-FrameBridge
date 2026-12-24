@@ -98,7 +98,7 @@ jobs:
           name: reproduction
           path: build/pair-check.json
           if-no-files-found: error
-      - name: Run CPU, protocol, installer and parser tests
+      - name: Run CPU, protocol, package and parser tests
         if: ${{ !cancelled() && steps.proxy.outcome == 'success' }}
         run: python -B tests/run.py cpu
       - name: Run software D3D11 shader and lifetime tests
@@ -127,7 +127,7 @@ jobs:
           python -B tools/package.py verify $file
           if ($LASTEXITCODE) { throw "Package verification failed" }
           python -B tests/package_test.py --archive $file
-          if ($LASTEXITCODE) { throw "Installer verification failed" }
+          if ($LASTEXITCODE) { throw "Package verification failed" }
           $sha = (Get-FileHash $file -Algorithm SHA256).Hash
           "sha=$sha" >> $env:GITHUB_OUTPUT
           "Verified $file at $env:GITHUB_SHA with SHA-256 $sha" >> $env:GITHUB_STEP_SUMMARY

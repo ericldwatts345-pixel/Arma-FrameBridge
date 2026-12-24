@@ -12,8 +12,8 @@ from check_pair import ROOT, NAMES, inspect_image, metadata, require
 
 INPUT = ROOT / "package"
 SETTINGS = b"\r\n\r\n1\r\ndlaa sharpoff worldmotion\r\n"
-PREFIX = "Payload/"
-INSTALLERS = ["Install.cmd", "Verify.cmd", "Uninstall.cmd", "Rollback.cmd"]
+PREFIX = "Copy into Arma 3/"
+UTILITIES = ["Verify.cmd", "Uninstall.cmd", "Rollback.cmd"]
 
 
 def digest(value):
@@ -62,7 +62,7 @@ def vendor_files(source):
     else:
         with zipfile.ZipFile(source) as archive:
             for name in pins:
-                keys = [n for n in (name, PREFIX + name) if n in archive.namelist()]
+                keys = [n for n in (name, "Payload/" + name, PREFIX + name) if n in archive.namelist()]
                 require(len(keys) == 1 and archive.namelist().count(keys[0]) == 1, f"Ambiguous input {name}")
                 require(archive.getinfo(keys[0]).file_size < 100 * 1024 * 1024, "Oversized vendor file")
                 result[name] = archive.read(keys[0])
@@ -120,7 +120,7 @@ def build_manager(payload):
 
 def assemble(payload):
     files = {PREFIX + name: data for name, data in payload.items()}
-    files.update({n: crlf(INPUT / n) for n in INSTALLERS})
+    files.update({n: crlf(INPUT / n) for n in UTILITIES})
     files["WorldManager.exe"] = build_manager(payload)
     files["README.txt"] = payload["FrameBridge/README.txt"]
     files["SHA256SUMS.txt"] = "".join(

@@ -119,10 +119,9 @@ typedef struct {
     unsigned world;
 } Inventory;
 
-// On upgrade keep the user's exact settings. Rollback reconstitutes only
-// pinned runtime components and the saved settings. Neither path imports
+// Rollback restores only pinned components and saved settings. It excludes
 // source.txt, an old uninstall script, or an unlisted library.
-static int plan(Inventory *inv,const Path *settings_root,unsigned world,int rollback){
+static int plan(Inventory *inv,const Path *settings_root,unsigned world){
     *inv=(Inventory){.world=world};
     for(unsigned i=0;i<COMPONENTS;i++){
         Pin item=current[i];
@@ -142,7 +141,7 @@ static int plan(Inventory *inv,const Path *settings_root,unsigned world,int roll
             if(status==FOUND){
                 if(!fingerprint(&file,inv->config_hash))return 0;
                 item.hash=inv->config_hash;
-            }else if(rollback)continue;
+            }else continue;
         }
         inv->files[inv->count++]=item;
     }

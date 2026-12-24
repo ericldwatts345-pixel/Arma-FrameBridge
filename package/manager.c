@@ -56,7 +56,7 @@ static int manage(Action action,const Path *game,const Path *pkg){
     if(!present && !CreateDirectoryW(store.name,NULL))return io_error(L"Create backup area",store.name);
     if(inspect(&store,1)!=FOUND || inspect(&lock,0)==ERROR_PATH)return 0;
     // Hold a read-only exclusive handle while changing files. A second
-    // installer or a game launch cannot join half way through the switch.
+    // manager or a game launch cannot join half way through the switch.
     HANDLE gameLock=CreateFileW(exe.name,GENERIC_READ,0,NULL,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
     if(gameLock==INVALID_HANDLE_VALUE)return io_error(L"Game executable is busy or inaccessible",exe.name);
     HANDLE owner=CreateFileW(lock.name,GENERIC_READ|GENERIC_WRITE,0,NULL,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,NULL);
@@ -73,8 +73,7 @@ int wmain(int argc,wchar_t **argv){
     if(_isatty(_fileno(stderr)))_setmode(_fileno(stderr),_O_U16TEXT);
     Action action=VERIFY;
     if(argc>=2){
-        if(!_wcsicmp(argv[1],L"install"))action=INSTALL;
-        else if(!_wcsicmp(argv[1],L"uninstall"))action=REMOVE;
+        if(!_wcsicmp(argv[1],L"uninstall"))action=REMOVE;
         else if(!_wcsicmp(argv[1],L"rollback"))action=ROLLBACK;
         else if(_wcsicmp(argv[1],L"verify"))goto usage;
     }
@@ -86,11 +85,12 @@ int wmain(int argc,wchar_t **argv){
     if(!sep)return 1;
     *sep=0;
     Inventory inv;
-    if(!leaf(&dir,L"Payload",&pkg) || !plan(&inv,NULL,24,0) || !exact_inventory(&pkg,&inv)){
+    if(!leaf(&dir,L"Copy into Arma 3",&pkg))return 1;
+    if(action!=REMOVE && (!plan(&inv,NULL,24) || !exact_inventory(&pkg,&inv))){
         problem(L"Package verification failed. Extract a fresh copy into an empty folder",dir.name);
         return 1;
     }
-    wprintf(L"Verified all %zu World 24 payload files.\n",inv.count);
+    if(action!=REMOVE)wprintf(L"Verified all %zu World 24 payload files.\n",inv.count);
     if(action==VERIFY)return 0;
     Path game;
     if(!game_directory(argc==3?argv[2]:NULL,&game)){
@@ -103,6 +103,6 @@ int wmain(int argc,wchar_t **argv){
     }
     return 0;
 usage:
-    fwprintf(stderr,L"Usage  WorldManager.exe verify | install | uninstall | rollback [\"D:\\SteamLibrary\\steamapps\\common\\Arma 3\"]\n");
+    fwprintf(stderr,L"Usage  WorldManager.exe verify | uninstall | rollback [\"D:\\SteamLibrary\\steamapps\\common\\Arma 3\"]\n");
     return 2;
 }
