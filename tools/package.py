@@ -8,12 +8,10 @@ import subprocess
 import tempfile
 import zipfile
 
-from check_pair import ROOT, NAMES, inspect_image, metadata, require
+from check_pair import ROOT, NAMES, inspect_image, require
 
 INPUT = ROOT / "package"
 SETTINGS = b"\r\n\r\n1\r\ndlaa sharpoff worldmotion\r\n"
-PREFIX = "Copy into Arma 3/"
-UTILITIES = ["Verify.cmd", "Uninstall.cmd", "Rollback.cmd"]
 
 
 def digest(value):
@@ -62,7 +60,7 @@ def vendor_files(source):
     else:
         with zipfile.ZipFile(source) as archive:
             for name in pins:
-                keys = [n for n in (name, "Payload/" + name, PREFIX + name) if n in archive.namelist()]
+                keys = [n for n in (name, "Payload/" + name, "Copy into Arma 3/" + name) if n in archive.namelist()]
                 require(len(keys) == 1 and archive.namelist().count(keys[0]) == 1, f"Ambiguous input {name}")
                 require(archive.getinfo(keys[0]).file_size < 100 * 1024 * 1024, "Oversized vendor file")
                 result[name] = archive.read(keys[0])
@@ -74,58 +72,22 @@ def vendor_files(source):
 def runtime(source, candidate=False):
     payload = vendor_files(source)
     rev, dirty = package_id(candidate)
-    identity = metadata()
-    identity.update({"revision": rev, "build": "candidate" if candidate else "local",
-                     "modified": dirty, "pair": {}})
+    details = [f"Source revision: {rev}", f"Build: {'candidate' if candidate else 'verified'}"]
+    if dirty:
+        details.append("Modified working tree")
     for name, path in NAMES.items():
         info = inspect_image(path, name)
         require(candidate or info["matches"], "Unreproduced build " + name)
-        identity["pair"][name] = info["sha256"]
+        details.append(f"{name} SHA-256: {info['sha256']}")
         data = path.read_bytes()
         require(digest(data) == info["sha256"], "Binary changed during packaging")
         payload[name if name.endswith(".dll") else "FrameBridge/" + name] = data
-    payload["FrameBridge/build.json"] = (json.dumps(identity, indent=2, sort_keys=True) + "\n").encode()
-    version = f"addon_version={identity['update_sequence']}\r\n{identity['version']}\r\n"
-    payload["FrameBridge/version.txt"] = version.encode()
-    payload["FrameBridge/README.txt"] = crlf(INPUT / "README.txt")
+    payload["README.txt"] = crlf(INPUT / "README.txt") + (
+        "\r\nBuild information\r\n" + "\r\n".join(details) + "\r\n").encode("ascii")
     payload["FrameBridge/licenses/Arma3UpscalingFramegen.txt"] = (ROOT / "LICENSE").read_bytes()
     payload["FrameBridge/settings.txt"] = SETTINGS
-    require(len(payload) == 23, "Unexpected payload size")
+    require(len(payload) == 21, "Unexpected payload size")
     return payload
-
-
-def build_manager(payload):
-    # The manager knows this exact payload. Keep the generated header
-    # outside source control so it cannot silently carry over to a new ZIP.
-    text = ""
-    for symbol, pins in (("current", {n: digest(b) for n, b in payload.items()}),
-                         ("previous", manifest(INPUT / "previous.sha256"))):
-        text += "static const Pin " + symbol + "[] = {\n"
-        for name, sha in sorted(pins.items()):
-            safe_name = name.replace("/", "\\\\")
-            text += f'    {{L"{safe_name}", "{sha}"}},\n'
-        text += "};\n"
-    with tempfile.TemporaryDirectory() as tmp:
-        tmp = Path(tmp)
-        (tmp / "package_pins.h").write_bytes(text.encode("ascii"))
-        res = tmp / "world.o"
-        exe = tmp / "WorldManager.exe"
-        subprocess.run(["x86_64-w64-mingw32-windres", "-O", "coff", "-o", res, "manager.rc"],
-                       cwd=INPUT, check=True)
-        subprocess.run(["x86_64-w64-mingw32-clang", "-std=c17", "-O2", "-Wall", "-Wextra",
-                        "-Werror", "-I", tmp, "-municode", "-static", "-s", "-Wl,--no-insert-timestamp",
-                        "-o", exe, "manager.c", res, "-lbcrypt", "-lshell32"], cwd=INPUT, check=True)
-        return exe.read_bytes()
-
-
-def assemble(payload):
-    files = {PREFIX + name: data for name, data in payload.items()}
-    files.update({n: crlf(INPUT / n) for n in UTILITIES})
-    files["WorldManager.exe"] = build_manager(payload)
-    files["README.txt"] = payload["FrameBridge/README.txt"]
-    files["SHA256SUMS.txt"] = "".join(
-        f"{digest(data)} *{name}\r\n" for name, data in sorted(files.items())).encode("ascii")
-    return files
 
 
 def create_zip(output, files):
@@ -164,12 +126,11 @@ def main():
     if args.operation == "build" and not args.runtime:
         parser.error("build needs --runtime")
     path = args.archive.resolve()
-    payload = runtime(args.runtime or path, args.candidate)
-    files = assemble(payload)
+    files = runtime(args.runtime or path, args.candidate)
     if args.operation == "build":
         create_zip(path, files)
     verify_zip(path, files)
-    print(f"Verified {len(files)} ZIP files, {len(payload)} payload files and both PE identities")
+    print(f"Verified {len(files)} ZIP files and both PE identities")
     print(digest(path.read_bytes()), "*" + path.name)
 
 

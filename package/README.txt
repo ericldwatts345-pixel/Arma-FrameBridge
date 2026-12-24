@@ -11,7 +11,7 @@ Drag-and-drop installation
    move BOTH old items to a new backup folder outside Arma 3 first.
    Manual copying creates no automatic backup or rollback record.
 
-3. Open the ZIP and open "Copy into Arma 3". Drag BOTH items directly
+3. Open the ZIP. Drag dinput8.dll and the FrameBridge folder directly
    next to arma3_x64.exe. Leave all other files outside the game.
 
        Arma 3\arma3_x64.exe
@@ -60,24 +60,14 @@ Ctrl+Shift+F9 requests a smaller detail capture independently of history.
 It covers up to three frames of 512-pixel crops. Six detail requests per
 run are available. Check the capture status before relying on the files.
 
-Removal and recovery
+Manual removal
 
-Close Arma and the helper. Extract the full ZIP outside the game.
-Run Uninstall.cmd for the default Steam library. For a different library,
-open PowerShell in the extracted folder and use the actual game path.
-
-   .\WorldManager.exe uninstall 'D:\SteamLibrary\steamapps\common\Arma 3'
-
-Uninstall moves the recognized World 24 pair and runtime folder into
-WorldBackups. Rollback.cmd can undo the latest manager transaction or
-recover an interrupted one. For a different library use
-
-   .\WorldManager.exe rollback 'D:\SteamLibrary\steamapps\common\Arma 3'
-
-Rollback needs the complete extracted package. It restores known files
-and saved settings. Extra files stay in the backup. Verify.cmd checks
-the extracted package only. To undo a manual upgrade, move the current
-pair out of the game and restore both items from your own backup.
+Close Arma 3 and helper64.exe. Open the folder containing arma3_x64.exe.
+Move the FrameBridge folder and its matching dinput8.dll to an empty
+backup folder outside the game. This preserves your settings. Leave
+unrelated files alone. If unsure who owns dinput8.dll, check its SHA-256
+against the value below before moving it. To restore an older version,
+put both items from the same backup back together.
 
 The original license and third-party notices are under FrameBridge\licenses.
 No permission to publish or redistribute this modification is granted.

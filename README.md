@@ -30,7 +30,7 @@ The game remains Direct3D 11. A proxy captures real rendered frames, depth, and 
 | Image quality | Better treatment of cabin gaps, moving foregrounds, thin geometry, sky separation, HUD depth and optics. |
 | Performance | Fewer texture copies, less polling, indexed motion pairing, precompiled fixed shaders, and skipped work when features are inactive. |
 | Settings | Requested and effective settings tracked separately; safer backend switching; explicit Sampling fallback. |
-| Packaging | Verified matching binaries, drag-and-drop installation, removal and rollback; in-game Workshop updater removed. |
+| Packaging | Verified matching binaries, drag-and-drop installation and manual removal; in-game Workshop updater removed. |
 | Diagnostics | Optional bounded capture history, producer-indexed benchmarks, and clearer recording completion status. |
 
 The current release implements changes addressing 84 reviewed reliability, performance and maintenance findings. See the [full review matrix](docs/review.md) for the implementation evidence and remaining validation limits.
@@ -38,13 +38,13 @@ The current release implements changes addressing 84 reviewed reliability, perfo
 ## Installation
 
 1. Close Arma 3 and its helper. In Steam, right-click Arma 3 and select **Manage > Browse local files**.
-2. Open **Copy into Arma 3** in the ZIP. Drag **dinput8.dll** and the **FrameBridge** folder directly beside **arma3_x64.exe**. Keep the ZIP.
+2. Open the ZIP. Drag **dinput8.dll** and the **FrameBridge** folder directly beside **arma3_x64.exe**. Keep the ZIP.
 3. Launch 64-bit Arma 3 with BattlEye disabled. Use local single-player or the editor only.
 4. Set Sampling to 100% and turn FSAA and PPAA off. Press **F11** to check the active settings.
 
 **Upgrading?** Before copying, move both old FrameBridge items to a fresh backup outside the game. Never merge folders or overwrite another mod's DLL. Restore only your saved `FrameBridge/settings.txt`. Manual installation creates no automatic backup.
 
-**Removal** — Extract the full ZIP outside the game and run `Uninstall.cmd` for the default Steam library. See the [installation guide](package/README.txt) for other paths, verification and rollback.
+**Removal** — Close the game and helper. Move the **FrameBridge** folder and its matching **dinput8.dll** together to an empty backup folder outside the game. Leave other mods alone. See the [installation guide](package/README.txt).
 
 ## Compatibility and testing
 
@@ -58,7 +58,7 @@ Automatic Sampling adjustment is restricted to a validated engine layout. Use Ar
 
 | Document | Purpose |
 | --- | --- |
-| [Installation and recovery](package/README.txt) | Install, upgrade, rollback, remove, and capture. |
+| [Installation and recovery](package/README.txt) | Install, upgrade, restore, remove, and capture. |
 | [Changelog](CHANGELOG.md) | Release changes and upstream lineage. |
 | [Testing and compatibility](docs/testing.md) | Test evidence, limits and reproducible in-game checks. |
 | [84-finding review](docs/review.md) | Detailed implementation and validation status. |

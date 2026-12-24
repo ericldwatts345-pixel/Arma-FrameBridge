@@ -92,7 +92,7 @@ See [test results and remaining limitations](testing.md), [version history](../C
 | [M5](../tools/bench.py) | Join producer IDs and late measurements, preserve stalls and distinguish measured counts, estimates and suspensions. | Schema 2 fixtures, mixed modes, helper switch and 1,300 ms interval. |
 | [M6](../tests/run.py) | Separate CPU, WARP, hardware, helper and strict release checks. Continue other cases when one fails. | Local suite runs. Remote runners were not used. |
 | [M7](../renderer/retirement.inl) | Separate session, settings, capture, motion, replay and shader ownership. Isolate legacy replay behind a development build. | Stable protocol sizes, shader identity and live route checks. |
-| [M8](../package/transaction.h) | Preserve unknown proxies, user settings and backups. Recover interrupted installation, rollback and removal. | Temporary game-directory fixtures and an upgrade from the preceding supported build. |
+| [M8](../package/README.txt) | Installation and removal are manual. Back up the matched pair before upgrading. | Package tests check the exact archive layout and a manual copy and removal. |
 | [M9](../tools/check_pair.py) | Verify both PE identities and the whole assembled ZIP. Keep version, wire, source and update identities distinct. | Local checks and a static workflow review. No remote attestation or publication. |
 | [M10](../fgpanel.c) | Share refresh and cap policy. Prefer SDK capability results and retain unknown states across switches. | Simulated 144 Hz, 60 Hz and unknown, rejected NVIDIA features and mixed mode. |
 | [M11](../build_mode.h) | Separate developer controls at compilation and ignore test markers in the player build. | Release bootstrap and both binary marker scans. |
