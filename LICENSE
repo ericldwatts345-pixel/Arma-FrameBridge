@@ -1,32 +1,22 @@
+Arma FrameBridge — Source-Available License
+
 Upscaling and Framegen for Arma 3
 Copyright (c) 2026 JGdaCaesar. All rights reserved.
+FrameBridge modifications by Eric Watts (2026). Published with JGdaCaesar's permission.
 
-World series modifications, project direction, testing and maintenance: Eric Watts, 2026.
-Published with permission from the original author.
+You may review the source, compile and run it on your own computer for personal use,
+and share links to this repository or official downloads.
 
-The source code in this repository is published so that people can check what the mod does and
-build it themselves. It is NOT open source.
+You need prior written permission from Eric Watts to:
+- Reupload or redistribute any part of FrameBridge, including source or compiled files,
+  modified or unchanged, free or paid, separately or in a mod pack.
+- Publish modified versions or reuse FrameBridge modifications in another project.
 
-You MAY:
-- read and review the source code;
-- compile it and run the result on your own computer, for your own use;
-- link to this repository or to the official download pages.
+JGdaCaesar's original terms still apply. Redistributing the original source or binaries,
+publishing modified versions of that code, or reusing it in another project also requires
+JGdaCaesar's prior written permission.
 
-You must obtain prior written permission from Eric Watts before you:
-- re-upload, mirror, share or otherwise redistribute Arma FrameBridge or any part of it,
-  including its source code or compiled files, with or without modifications;
-- include it in a mod pack or upload it to the Steam Workshop, Nexus Mods or any other site;
-- publish a modified version or use any of the FrameBridge modifications in another project.
+Third-party components retain their own licenses. Arma 3 belongs to Bohemia Interactive.
 
-These requirements apply to both free and paid distribution. You may share links to the
-official downloads without permission.
-
-The original author's terms remain in effect. You must also obtain prior written permission
-from JGdaCaesar to redistribute the original code or compiled versions of it, publish
-modified versions or use any part of that code in another project. Third-party components
-remain subject to their respective licenses.
-
-This software is provided "as is", without warranty of any kind. The author is not liable for any
-damage or data loss arising from its use.
-
-Arma 3 and its code belong to Bohemia Interactive; this repository contains none of the game's files.
+Provided "as is" without warranty. The authors accept no liability for damage or data loss
+arising from use.
