@@ -1,5 +1,18 @@
 # Arma FrameBridge
 
+## Graphics card support
+
+FrameBridge requires DirectX 12 feature level 12_0 or higher. The table shows expected features by GPU family. So far, [FrameBridge testing](docs/testing.md) covers the **GeForce RTX 5070**.
+
+| Graphics card | Upscaling | Frame generation |
+| --- | --- | --- |
+| NVIDIA GeForce RTX 50 series | DLSS or FSR | DLSS up to 4x or FSR 2x |
+| NVIDIA GeForce RTX 40 series | DLSS or FSR | DLSS 2x or FSR 2x |
+| NVIDIA GeForce RTX 20 and 30 series | DLSS or FSR | FSR 2x |
+| AMD Radeon RX 5000, 6000, 7000 and 9000 series | FSR | FSR 2x |
+| Intel Arc A and B series | FSR | Unverified |
+| NVIDIA GeForce GTX 10 and 16 series | FSR | Unverified |
+
 ## Install
 
 1. Download [Arma-FrameBridge-v1.0.zip](https://github.com/ericldwatts345-pixel/Arma-FrameBridge/releases/download/v1.0/Arma-FrameBridge-v1.0.zip) and close Arma 3.
