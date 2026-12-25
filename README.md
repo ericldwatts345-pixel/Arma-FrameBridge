@@ -20,7 +20,7 @@ If your GPU supports both, try **NVIDIA DLSS** and **AMD FSR** in the same missi
 
 - **Super Resolution** — **DLAA** for NVIDIA DLSS or **Native AA** for AMD FSR
 - **Frame Generation** — Try **2x** if available.
-- **Motion Vectors** — **Full**
+- **Motion Vectors** — Use **World**. **Full** and **Fast** are untested.
 - **Sharpness** — **Off**
 - **V-Sync** — **On**
 
