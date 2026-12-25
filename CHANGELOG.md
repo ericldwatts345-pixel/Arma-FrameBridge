@@ -9,7 +9,7 @@ Public release `v1.0`. Internal binary version `1.0.1 beta`, Windows file versio
 * Recovered supported cabin motion across narrow first-person gaps. Tightened recurring sky separation to protect slowly moving vegetation. Added geometry checks for thin wires crossing bright sky.
 * Reduced redundant texture copies, startup shader compilation, CPU polling, classification traffic, unused optics storage and work when features are off.
 * F11 now separates effective and requested choices. Recording is opt-in and bounded. A completion record, layer counters and producer-indexed benchmark data help distinguish incomplete captures, suspension and estimated displays.
-* Removed the in-game updater. Added a verified package, manual installation and removal instructions, source snapshot and independent verification suites. See the [review index](docs/review.md) for individual changes and test boundaries.
+* Removed the in-game updater. Added a verified package, manual installation and removal instructions, source snapshot and independent verification suites.
 
 ## Earlier development baseline
 
