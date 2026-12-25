@@ -18,3 +18,35 @@
 
 1. Close Arma 3 and wait for `helper64.exe` to exit.
 2. Move the **FrameBridge** folder and its matching **dinput8.dll** to an empty backup folder outside Arma 3. This keeps your settings for later.
+
+## What's improved over the original?
+
+FrameBridge builds on JSa25's original [Arma 3 Upscaling & Frame Generation](https://github.com/JSa25/Arma3UpscalingFramegen) mod.
+
+### Visual quality
+
+- Reduced ghosting around weapons, vehicles and moving objects.
+- Improved clarity when aiming through scopes and optics.
+- Better motion tracking for helicopters, rotor blades and vehicle interiors.
+- Reduced smearing around trees, power lines and objects against the sky.
+- Improved image stability when zooming and turning the camera.
+- Better separation of the HUD from the game world.
+
+### Performance
+
+- Added a third motion tracking mode, **World** — up from the original two.
+- Reduced unnecessary GPU workload and video memory usage.
+- Reduced CPU overhead during frame generation.
+- Improved frame pacing for smoother gameplay.
+- Precompiled 35 shaders to reduce startup processing.
+- Eliminated unnecessary rendering work when upscaling and frame generation are disabled.
+
+### Stability and usability
+
+- Improved recovery from freezes and rendering failures.
+- Fixed settings resetting between game launches.
+- Improved switching between DLSS and FSR.
+- Fixed issues with mouse and keyboard input during shutdown.
+- Improved map handling with frame generation enabled.
+- Updated the F11 menu to show which settings are actually active.
+- Added built-in benchmarking and diagnostic recording.
