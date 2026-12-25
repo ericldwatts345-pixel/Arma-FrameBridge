@@ -10,8 +10,6 @@ FrameBridge requires DirectX 12 feature level 12_0 or higher. The table shows ex
 | NVIDIA GeForce RTX 40 series | DLSS or FSR | DLSS 2x or FSR 2x |
 | NVIDIA GeForce RTX 20 and 30 series | DLSS or FSR | FSR 2x |
 | AMD Radeon RX 5000, 6000, 7000 and 9000 series | FSR | FSR 2x |
-| Intel Arc A and B series | FSR | Unverified |
-| NVIDIA GeForce GTX 10 and 16 series | FSR | Unverified |
 
 ## Install
 
