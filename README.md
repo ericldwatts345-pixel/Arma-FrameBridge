@@ -18,10 +18,10 @@
 
 If your GPU supports both, try **NVIDIA DLSS** and **AMD FSR** in the same mission. Change **Upscaler** in the **F11** menu, then restart Arma 3 for the change to take effect.
 
-- **Super Resolution** — Start with **Quality**. Try **Balanced** if you need more FPS.
+- **Super Resolution** — **DLAA** for NVIDIA DLSS or **Native AA** for AMD FSR
 - **Frame Generation** — Try **2x** if available.
 - **Motion Vectors** — **Full**
-- **Sharpness** — **Medium**
+- **Sharpness** — **Off**
 - **V-Sync** — **On**
 
 ## Uninstall
