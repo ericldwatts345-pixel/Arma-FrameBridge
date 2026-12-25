@@ -14,6 +14,16 @@
 2. In Arma's video settings, set **Sampling** to **100%** and turn **FSAA** and **PPAA** off.
 3. Press **F11** in-game to open FrameBridge. Choose your upscaler and adjust frame generation and sharpening. Check the panel to see which settings are active.
 
+## Recommended settings
+
+If your GPU supports both, try **NVIDIA DLSS** and **AMD FSR** in the same mission. Change **Upscaler** in the **F11** menu, then restart Arma 3 for the change to take effect.
+
+- **Super Resolution** — Start with **Quality**. Try **Balanced** if you need more FPS.
+- **Frame Generation** — Try **2x** if available.
+- **Motion Vectors** — **Full**
+- **Sharpness** — **Medium**
+- **V-Sync** — **On**
+
 ## Uninstall
 
 1. Close Arma 3 and wait for `helper64.exe` to exit.
