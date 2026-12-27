@@ -5,10 +5,13 @@ static const char hist_shader[]=
     "Texture2D<float4> finalColor : register(t5), hud : register(t6);"
     "Texture2D<float> choice:register(t7);Texture2D<float4> plate:register(t8);"
     "Texture2D<float> raster:register(t9);"
+    "Texture2D<float4> interior:register(t10);"
     "cbuffer Params { uint2 size; uint2 render; row_major float4x4 repro; float2 jitter; float layers,worldMin; };"
     "uint rgb(float3 c){uint3 b=round(saturate(c)*255);return b.b|(b.g<<8)|(b.r<<16);}"
     "[numthreads(8,8,1)] void cs(uint3 id:SV_DispatchThreadID){"
     "uint2 t=id.xy;if(any(t>=size))return; float2 uv=(t+.5)/size; uint2 screen; B.GetDimensions(screen.x,screen.y);"
+    // Save the exact fit in the same asynchronous staging copy.
+    "if(t.y==0 && t.x<4)O[uint2(t.x,size.y+(layers>0?((size.y+3)/4):0)+(size.y+15)/16)]=asuint(interior[t]);"
     // Four BGRA samples fit in one extra uint4. Pack below the unchanged
     // raw frame and read it back with the same non-blocking map. Each row
     // is padded to four samples so odd aspect ratios cannot cross rows.
@@ -48,7 +51,7 @@ static const char hist_shader[]=
     // The sign bit also disambiguates near world Z from real hand depth.
     // Restore the original positive tagged depth before writing .raw.
     "uint packedZ=z==0?0:asuint(z);"
-    "if(worldMin>=0 && !(f&1)){"
+    "if(worldMin>=0 && !(f&1) && interior[uint2(0,0)].x==0){"
     "  if(z==1){uint state=uint(round(plate[p].a*255));"
     "    if((state>=18 && state<24) || state==30 || state==31)"
     "      packedZ=0x80000000u|(state<<24)|uint(round(saturate(raster[p])*16777215.));"

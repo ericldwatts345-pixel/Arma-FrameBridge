@@ -4,4 +4,4 @@
 typedef void (*HistoryPack)(ID3D11ShaderResourceView *beforeFG, unsigned generated,
                             unsigned passes, ID3D11ShaderResourceView *decisions,
                             ID3D11ShaderResourceView *plate, unsigned requested,
-                            ID3D11ShaderResourceView *raster);
+                            ID3D11ShaderResourceView *raster,ID3D11ShaderResourceView *interior);

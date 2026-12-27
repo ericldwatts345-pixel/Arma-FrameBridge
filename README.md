@@ -1,5 +1,9 @@
 # Arma FrameBridge
 
+**[Download v1.1 for Arma 3](https://github.com/ericldwatts345-pixel/Arma-FrameBridge/releases/download/v1.1/Arma-FrameBridge-v1.1.zip)** · [What changed](CHANGELOG.md#v11)
+
+Version 1.1 improves motion tracking inside vehicles and around moving soldiers, optics, and thin branches. F11 keeps FPS and frame times visible when a warning appears.
+
 ## Graphics card support
 
 FrameBridge requires DirectX 12 feature level 12_0 or higher. The table shows expected features by GPU family. So far, [FrameBridge testing](docs/testing.md) covers the **GeForce RTX 5070**.
@@ -13,11 +17,11 @@ FrameBridge requires DirectX 12 feature level 12_0 or higher. The table shows ex
 
 ## Install
 
-1. Download [Arma-FrameBridge-v1.0.zip](https://github.com/ericldwatts345-pixel/Arma-FrameBridge/releases/download/v1.0/Arma-FrameBridge-v1.0.zip) and close Arma 3.
+1. Download **Arma-FrameBridge-v1.1.zip** from the [v1.1 release](https://github.com/ericldwatts345-pixel/Arma-FrameBridge/releases/tag/v1.1). Close Arma 3 and wait for `helper64.exe` to exit.
 2. In Steam, right-click **Arma 3** and select **Manage > Browse local files**.
 3. Open the ZIP. Drag **dinput8.dll** and the **FrameBridge** folder into the folder containing **arma3_x64.exe**.
 
-**Upgrading?** Uninstall the old version first. Never overwrite another mod's DLL or merge folders. To keep your settings, restore only `FrameBridge/settings.txt` from your backup.
+**Upgrading?** Follow [Uninstall](#uninstall) first. Install the new DLL and folder together. Never overwrite another mod's DLL or merge folders. To keep your settings, restore only `FrameBridge/settings.txt` from your backup.
 
 ## Usage
 
@@ -25,15 +29,23 @@ FrameBridge requires DirectX 12 feature level 12_0 or higher. The table shows ex
 2. In Arma's video settings, set **Sampling** to **100%** and turn **FSAA** and **PPAA** off.
 3. Press **F11** in-game to open FrameBridge. Choose your upscaler and adjust frame generation and sharpening. Check the panel to see which settings are active.
 
+If F11 reports that automatic Sampling is unavailable, set **Sampling** in Arma's video settings. Use **100%** for DLAA or Native AA. The warning stays below the live readings.
+
+**Game** counts rendered frames. **Shown** includes generated frames. FSR frame generation displays an estimate (**Est.**). **Game P99** is the 99th percentile of the last 120 game frame times in milliseconds. Lower values mean shorter delays on the slower frames.
+
 ## Recommended settings
 
-If your GPU supports both, try **NVIDIA DLSS** and **AMD FSR** in the same mission. Change **Upscaler** in the **F11** menu, then restart Arma 3 for the change to take effect.
+If your GPU supports both, try **NVIDIA DLSS** and **AMD FSR** in the same mission. Change **Upscaler** in **F11** and wait for the switch to finish. Restart Arma 3 if the panel still says the change will apply at the next start.
 
 - **Super Resolution** — **DLAA** for NVIDIA DLSS or **Native AA** for AMD FSR
 - **Frame Generation** — Try **2x** if available.
 - **Motion Vectors** — Use **World**. **Full** and **Fast** are untested.
 - **Sharpness** — **Off**
 - **V-Sync** — **On**
+
+**Auto setup** can select Full motion and Medium sharpness. Check these two settings after using it.
+
+For a visual issue, enable **Capture History** in F11, wait for **Ready**, then press **Scroll Lock** just after it happens. Leave recording off for normal play. See the [capture guide](docs/testing.md#recording-a-problem) for storage limits and what the files show.
 
 ## Uninstall
 
@@ -59,7 +71,7 @@ FrameBridge builds on JSa25's original [Arma 3 Upscaling & Frame Generation](htt
 - Reduced unnecessary GPU workload and video memory usage.
 - Reduced CPU overhead during frame generation.
 - Improved frame pacing for smoother gameplay.
-- Precompiled 35 shaders to reduce startup processing.
+- Precompiled 40 shaders to reduce startup processing.
 - Eliminated unnecessary rendering work when upscaling and frame generation are disabled.
 
 ### Stability and usability

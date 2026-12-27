@@ -72,3 +72,84 @@ static void thin_lines_test(void){
     memcpy(frame,saved,sizeof saved);g_sharpness=sharp;
     CHECK(!bad);
 }
+
+// Include real gaps in jittered geometry. The long rail has a matching
+// support six pixels below it. A distant twig has no such support.
+static void broken_lines_test(void){
+    float saved[36];memcpy(saved,frame,sizeof saved);
+    float sharp=g_sharpness;
+    g_sharpness=0;g_gl_frame=~0u;
+    memset(frame,0,sizeof frame);
+    frame[0]=frame[5]=frame[10]=frame[15]=frame[18]=frame[21]=frame[23]=frame[26]=1;
+    frame[32]=W;frame[33]=H;prior_valid=1;
+    enum {RAIL,TWIG,CLEAR,CUT,PARALLAX,NEAR_OBJECT,BROKEN_DECK,GLASS,LONG_GAP,CASES};
+    memset(layer,0,sizeof layer);
+    for(int mode=0;mode<CASES;mode++){
+        int vertical=mode==TWIG;
+        for(int step=0;step<5;step++){
+            int dx=3*step,px=W/2-dx,py=H/2;
+            int center=py*W+px;
+            g_reset_next=!step || (mode==CUT && step==1);
+            for(int y=0;y<H;y++)for(int x=0;x<W;x++){
+                int p=y*W+x,off=vertical?x-px:y-py;
+                int along=vertical?y-py:x-px;
+                int gap=mode==LONG_GAP?65:vertical?3:17;
+                int hit=off==0 && (!step || (mode!=CLEAR && abs(along)>gap));
+                int deck=mode!=TWIG && off>=5 && (mode!=BROKEN_DECK || abs(along)>12);
+                int color=hit?(vertical?70:178):(deck?148:236);
+                memset(rawColor+p*4,color,3);rawColor[p*4+3]=255;
+                memset(reconstructed+p*4,hit?236:color,3);reconstructed[p*4+3]=255;
+                z[p]=hit?(mode==NEAR_OBJECT?.84f:vertical?.9995f:.994f):deck?.994f:1;
+                vel[p*2]=mode==PARALLAX && hit?55:3;vel[p*2+1]=0;
+                layer[p*4+3]=(mode==GLASS && step && abs(off)<3 && abs(along)<5)?.5f:0;
+            }
+            g_n++;
+            if(mode==GLASS){
+                upload(gun,layer,16);
+                fgb_gun_layer(gunView,g_dcopy_srv,gunView,g_dcopy_srv);
+            }else g_gl_frame=~0u;
+            expose();
+            if(!step)continue;
+            int strength=236-recovered[center*4];
+            int expect=mode==RAIL || (mode==TWIG && step<=2) || (mode==BROKEN_DECK && step<=2);
+            if(expect?strength<10:abs(strength)>1)printf("Gap mode %d step %d signal %d\n",mode,step,strength);
+            CHECK(expect?strength>=10:abs(strength)<=1);
+            CHECK(recovered[center*4+3]==255);
+            CHECK(abs((int)recovered[(center+(vertical?2:2*W))*4]-236)<=1);
+        }
+    }
+    // A two-sample tip at 51/53 metres must retain its contrast through
+    // the clip change from the walking sequence. Compare with a fixed lens.
+    const float planes[]={.660594f,1.01476f,.992106f,.966897f,.943076f};
+    int reference[5]={0};
+    frame[20]=frame[22]=.011f;frame[21]=frame[23]=.999f;
+    frame[3]=6.f/W;g_gl_frame=~0u;
+    for(int change=0;change<2;change++){
+        for(int t=0;t<5;t++){
+            g_n++;g_reset_next=!t;
+            frame[24]=change?planes[t]:.07f;
+            frame[25]=change && t?planes[t-1]:frame[24];
+            frame[10]=frame[26]=frame[25]/frame[24];frame[11]=1-frame[26];
+            frame[19]=change && t==1;
+            int p=(H/2)*W+W/2-3*t;
+            for(int i=0;i<N;i++){
+                int hit=t && t<4 && (i==p || i==p+W);
+                z[i]=hit?.999f-.988f*frame[24]/(i==p?51:53):1;
+                vel[2*i]=3;vel[2*i+1]=0;
+                memset(rawColor+4*i,hit?70:236,3);rawColor[4*i+3]=255;
+            }
+            memcpy(reconstructed,rawColor,sizeof reconstructed);expose();
+            int value=recovered[4*p];
+            if(!change)reference[t]=value;
+            else CHECK(abs(value-reference[t])<=1);
+            if(t==1)CHECK(value>90 && value<120);
+            if(t==4)CHECK(value==236);
+        }
+    }
+    printf("Tip across clip change: %d %d %d %d %d, matched fixed lens\n",
+        reference[0],reference[1],reference[2],reference[3],reference[4]);
+    memset(layer,0,sizeof layer);upload(gun,layer,16);
+    g_reset_next=0;g_gl_frame=~0u;sky.valid=0;
+    memcpy(frame,saved,sizeof saved);g_sharpness=sharp;
+    puts("Rail and twig coverage, motion, expiry, reset, glass and unrelated silhouettes passed");
+}

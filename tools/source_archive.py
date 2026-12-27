@@ -1,4 +1,4 @@
-"""Local source snapshot for a clean World 24 checkout. No packages or runtime files."""
+"""Create a source snapshot from a clean Arma FrameBridge checkout."""
 import argparse
 import io
 import json
@@ -10,7 +10,7 @@ import tarfile
 from package import create_zip, verify_zip, package_id, digest
 from check_pair import ROOT, metadata, require
 
-PREFIX = "Arma3-World-24-Source/"
+PREFIX = f"Arma-FrameBridge-{metadata()['release_tag']}-Source/"
 
 
 def snapshot():

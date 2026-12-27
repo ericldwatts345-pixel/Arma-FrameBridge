@@ -1,5 +1,6 @@
 #pragma once
 #include "color.h"
+#include "sight.h"
 #include "motion.h"
 #include "phase_bias.h"
 #include "compose.h"
@@ -7,6 +8,7 @@
 #include "overlay.h"
 #include "panel.h"
 #include "rider.h"
+#include "cabin.h"
 
 typedef struct {
     const char *name,*src,*entry,*profile;
@@ -21,6 +23,8 @@ static const FixedShader jobs[]={
     FAST("fgbreact",react_src,"cs"),FAST("foreground",hand_src,"cs"),FAST("foreground",hand_src,"verify"),
     FAST("phase",phase_patches,"cs"),FAST("phase",phase_reduce,"cs"),
     FAST("estimate",rider_src,"estimate"),FAST("refine",rider_src,"refine"),FAST("fitRotor",rider_src,"fitRotor"),
+    FAST("cabin-detect",cabin_src,"detect"),FAST("cabin-solve",cabin_src,"solve"),FAST("cabin-choose",cabin_src,"choose"),
+    FAST("sight",sight_src,"locate"),FAST("sight",sight_src,"peel"),
     FAST("coverage",overlay_src,"coverage"),
     CS("fgbgli",gli_src,"cs"),CS("fgbgli",gli_src,"singleFrame"),
     CS("compose",compose_src,"cs"),CS("compose",compose_src,"measured"),

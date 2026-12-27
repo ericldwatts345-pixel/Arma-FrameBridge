@@ -37,7 +37,8 @@ static float p_u;               // 1 = 1080p
 static float p_cx0, p_cy0, p_cx1, p_cy1, p_cr;   // the card (rounded rectangle) inside the texture; outside: its shadow
 static UINT p_bw, p_bh;
 static void make_mask(void);
-static float p_cy1_full;   // the card's bottom with every row (fgp_init); p_cy1 is less while a row is hidden
+enum { NOTE_HEIGHT = 24 };  // extra footer row in 1080p units
+static float p_cy1_full;   // maximum card height, including the optional notice
 static int p_sr, p_fg, p_motion;   // current choices: SR 0 off / 1 DLAA / 2..5 Quality..Ultra Performance; FG 0 / 1 / 2 / 3 generated frames; motion MotionMode, -1 not available, -2 no frame generation on this GPU
 static FgpApply p_apply;
 static volatile int p_block;       // the game's mouse buttons are hidden (panel open, cursor over it)
@@ -46,7 +47,7 @@ static unsigned p_msaa;
 void fgp_set_msaa(unsigned samples) {
     if (p_msaa != samples) { p_msaa = samples; p_dirty = 1; }
 }
-static const wchar_t *p_note;      // shown instead of the frame rates (fgp_set_note): why DLSS is off
+static const wchar_t *p_note;      // sampling notice below the live readout
 static int p_preset;               // the DLSS preset (row 4): 0 NVIDIA's default per mode, 1..4 J / K / L / M
 static int p_presets_ok = 1;       // the add-on's helper applies presets (an older one: the row greyed out, a note)
 static int p_sharp = 2;            // sharpening of the DLSS output (row 5): 0 off, 1..3 low / medium / high
@@ -354,7 +355,8 @@ static Rec recommended(void) {
 }
 static void redraw(void) {
     float u = p_u;
-    float cy1 = p_cy1_full - (SR_AMD ? 58 * u : 0);   // the DLSS preset row is not shown while AMD FSR upscales
+    int notice = p_note && *p_note;
+    float cy1 = p_cy1_full - ((SR_AMD ? 58 : 0) + (notice ? 0 : NOTE_HEIGHT)) * u;
     if (cy1 != p_cy1) { p_cy1 = cy1; make_mask(); }
     // the panel: vertical gradient (the shadow area outside it is cut by the alpha below)
     for (int y = 0; y < p_h; y++) {
@@ -488,19 +490,20 @@ static void redraw(void) {
     y -= 4 * u;
     fill_rr(x0, y, x1, y + 1 * u, 0, C_RULE, 1);
     y += 10 * u;
-    // the readout: the game's frame rate and the shown one (with generated frames), and when frame generation runs
+    // Keep the two live readings in fixed columns. Neither the foreground
+    // hint nor an unavailable Sampling control should replace a measurement.
     wchar_t v[96];
     BRIDGE_PATH(v,FG_AMD && p_fg?L"Game %.0f fps    Est. %.0f fps":L"Game %.0f fps    Shown %.0f fps", p_game_fps, p_shown_fps);
-    if (p_note) text(p_note, p_small, C_BRONZE, (int)x0, (int)y, (int)x1, (int)(y + 26 * u), DT_LEFT | DT_END_ELLIPSIS);
-    else text(v, p_small, C_TEXT, (int)x0, (int)y, (int)(x0 + 300 * u), (int)(y + 26 * u), DT_LEFT);
-    if (!p_note) {
-        if (p_fg && !FG_AMD && p_shown_fps <= p_game_fps * 1.2)
-            wcscpy(v, L"Check game focus, menus or a paused FG setting");
-        else if (p_p99_ms > 0)
-            BRIDGE_PATH(v,L"Game P99 %.1f ms  (120 frames)", p_p99_ms);
-        else wcscpy(v, L"Measuring game frame times...");
-        text(v, p_tiny, C_DIM, (int)(x0 + 300 * u), (int)y, (int)x1, (int)(y + 26 * u), DT_RIGHT | DT_END_ELLIPSIS);
-    }
+    int left = (int)(x0 + 264 * u), right = (int)(x1 - 226 * u), bottom = (int)(y + 26 * u);
+    text(v, p_small, C_TEXT, (int)x0, (int)y, left, bottom, DT_LEFT | DT_END_ELLIPSIS);
+    if (p_fg && !FG_AMD && p_game_fps > 0 && p_shown_fps <= p_game_fps * 1.2)
+        text(L"Check focus, menus or paused FG", p_tiny, C_BRONZE, left, (int)y, right, bottom, DT_CENTER | DT_END_ELLIPSIS);
+    if (p_p99_ms > 0)
+        BRIDGE_PATH(v,L"Game P99 %.1f ms  (120 frames)", p_p99_ms);
+    else wcscpy(v, L"Measuring game frame times...");
+    text(v, p_tiny, C_DIM, right, (int)y, (int)x1, bottom, DT_RIGHT | DT_END_ELLIPSIS);
+    if (notice)
+        text(p_note, p_small, C_BRONZE, (int)x0, bottom, (int)x1, (int)(y + (26 + NOTE_HEIGHT) * u), DT_LEFT | DT_END_ELLIPSIS);
     drop_list();   // over the rows below it
     GdiFlush();
     // the colours through the fixed mask: premultiplied by the card's alpha, the edge highlight, the shadow's alpha
@@ -561,7 +564,7 @@ static HFONT c_font;
 static ULONGLONG capture_until;
 static wchar_t capture_note[48];
 void fgp_capture_note(int number, int status, int limit) {
-    const wchar_t *format=status==-4 ? L"Enable history in F11" : status==-3 ? L"12 GiB capture limit" : status==-2 ? L"Low disk space" : status<0 ? L"Capture limit" : !status ? L"Capture failed" :
+    const wchar_t *format=status==-4 ? L"Enable history in F11" : status==-3 ? L"16 GiB capture limit" : status==-2 ? L"Low disk space" : status<0 ? L"Capture limit" : !status ? L"Capture failed" :
                           status==3 ? L"Saving %d / %d" : status==4 ? L"Buffering" :
                           status==1 ? L"Saved %d / %d" : L"Short %d / %d";
     BRIDGE_PATH(capture_note,format,number,limit);
@@ -754,7 +757,7 @@ int fgp_init(ID3D11Device *dev, ID3D11DeviceContext *ctx, UINT bw, UINT bh, DXGI
     float m = 20 * u;   // room for the shadow around the panel
     p_cx0 = m; p_cy0 = m; p_cx1 = m + 790 * u;
     int extra = 3 + 1 + 2;   // + preset, sharpness, V-Sync, FPS counter, upscaler, frame generation tech
-    p_cy1 = m + (374 + 44 + (extra + (apply.record ? 1 + (apply.jtest ? 1 : 0) : 0)) * 58) * u; p_cr = 3 * u;   // + those rows (+ Debug View), the recommendation lines
+    p_cy1 = m + (374 + 44 + NOTE_HEIGHT + (extra + (apply.record ? 1 + (apply.jtest ? 1 : 0) : 0)) * 58) * u; p_cr = 3 * u;
     p_w = (int)ceilf(p_cx1 + m); p_h = (int)ceilf(p_cy1 + m);
     p_cy1_full = p_cy1;
     p_x = (int)(bw * 0.03f - m); p_y = (int)(bh * 0.08f - m);

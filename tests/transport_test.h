@@ -13,6 +13,16 @@ static void test_coverage_policy(void){
     overlay_vote(&state,23,solid);overlay_vote(&state,28,solid);CHECK(!state.active);
     overlay_vote(&state,29,solid);CHECK(state.active);
     overlay_vote(&state,30,tint);CHECK(!state.active);
+    unsigned cabin[]={244,155,54,61,61,61,61};
+    for(unsigned i=31;i<130;i++){
+        cabin[1]=150+i%9; cabin[2]=53+i%4;
+        overlay_vote(&state,i,cabin);CHECK(!state.active);
+    }
+    unsigned dark[]={256,155,64,64,64,64,64};
+    overlay_vote(&state,130,dark);overlay_vote(&state,131,dark);CHECK(state.active);
+    dark[1]=150;
+    for(unsigned i=132;i<160;i++){overlay_vote(&state,i,dark);CHECK(state.active);}
+    overlay_vote(&state,160,cabin);overlay_vote(&state,161,cabin);CHECK(!state.active);
     g_final=create(DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE);
     g_ui=create(DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE);
     CHECK(overlay_init());
@@ -331,6 +341,63 @@ static void motion_label(BYTE *bits, ID3D11Texture2D *tmp){
     }else memset(bits,0,N);
 }
 
+static void walking_reveal_test(void){
+    ID3D11Texture2D *tmp=create(DXGI_FORMAT_R8_UNORM,0);
+    static BYTE bits[N];
+    static unsigned short tag[N];
+    float save[36];memcpy(save,frame,sizeof save);
+    memset(frame,0,sizeof frame);
+    frame[0]=frame[5]=frame[15]=1;
+    frame[10]=frame[26]=.625f;frame[11]=.375f;frame[3]=12.5f/W;
+    frame[17]=.25f;frame[20]=frame[22]=.011f;frame[21]=frame[23]=.999f;
+    frame[24]=eye_near=.8f;frame[25]=.5f;frame[32]=W;frame[33]=H;
+    CHECK(clip_continuous(frame,.8f,.5f,view_jump(frame)));
+    int p=W*(H/2)+W/4,match=p+16,mixed=p+32,handEdge=p+48,glass=p+64;
+    int dynamic=p+80,visible=p+96,blocked=p+112;
+    BYTE ground[4]={144,119,76,255},sleeve[4]={65,143,78,255};
+    memset(layer,0,sizeof layer);layer[4*glass+3]=1;
+    for(int i=0;i<N;i++){
+        z[i]=.90f;vel[2*i]=6.25f;vel[2*i+1]=0;
+        memcpy(rawColor+4*i,ground,4);
+    }
+    vel[2*dynamic]=0;
+    // A camouflage color with essentially the same luminance as the ground.
+    // Leave it in the 3x3 bounds so box clipping alone cannot fix this case.
+    int cases[]={p,match,mixed,handEdge,glass,dynamic,visible,blocked};
+    for(unsigned i=0;i<_countof(cases);i++)memcpy(rawColor+4*(cases[i]-W-1),sleeve,4);
+    memcpy(reconstructed,rawColor,sizeof reconstructed);
+    for(unsigned i=0;i<_countof(cases);i++)memcpy(reconstructed+4*cases[i],sleeve,4);
+    upload_local(1);
+    // The old occluder (.92) is closer than projected ground (.9375) even
+    // though comparing raw values from the two cameras gives the opposite.
+    for(int i=0;i<N;i++)old[i]=.92f*.988f+.011f;
+    old[match+6]=old[mixed+7+W]=old[visible+6]=.9375f*.988f+.011f;
+    old[handEdge+7+W]=.006f;
+    tag[visible]=tag[blocked]=0xac00;
+    CHECK(fgb_rotation_target());
+    ID3D11Resource *surface=NULL;
+    ID3D11RenderTargetView_GetResource(rotation_rtv,&surface);
+    upload((ID3D11Texture2D*)surface,tag,2);
+    ID3D11Resource_Release(surface);
+    rotation_frame=g_n+1;frame[19]=1;
+    upload_local(0);motion_label(bits,tmp);
+    CHECK(bits[p]==16 && bits[glass]==16 && bits[visible]==64 && bits[blocked]==32);
+    CHECK(!bits[match] && !bits[mixed] && !bits[handEdge] && !bits[dynamic]);
+    CHECK(vel[2*p]==6.25f && !vel[2*dynamic] && vel[2*blocked]==6.25f);
+    upload(gun,layer,16);
+    fgb_gun_layer(gunView,g_dcopy_srv,gunView,g_dcopy_srv);
+    upload(g_srout[g_n&1],reconstructed,4);
+    recover_scene(W,H,0,0,1,0,0);
+    readback(g_sharp,colorRead,recovered,4);
+    CHECK(recovered[4*p]>122 && recovered[4*blocked]>122);
+    CHECK(recovered[4*visible]==65 && recovered[4*match]==65 && recovered[4*mixed]==65);
+    CHECK(recovered[4*handEdge]==65 && recovered[4*glass]==65 && recovered[4*dynamic]==65);
+    printf("Walking reveal red: ground 144, stale 65, restored %u, mixed %u, lens %u\n",
+        recovered[4*p],recovered[4*mixed],recovered[4*glass]);
+    ID3D11Texture2D_Release(tmp);
+    memcpy(frame,save,sizeof save);eye_near=frame[24];g_gl_frame=~0u;
+}
+
 static void distant_test(void){
     ID3D11Texture2D *tmp=create(DXGI_FORMAT_R8_UNORM,0);
     static BYTE bits[N];
@@ -564,4 +631,88 @@ static void rotor_test(void){
     }
     ID3D11Texture2D_Release(labels);ID3D11Texture2D_Release(depthRead);
     puts("Rotor fit, finite background, sky, recomposition, glint, strut, UI and negative controls passed");
+}
+// A fast transparent blade clips the top edge without covering enough
+// screen area for the full plane fit. The airframe is still visible.
+static void clipped_sweep_test(void){
+    float save[36];memcpy(save,frame,sizeof save);
+    const int center=W/2+W*4,slide=W/4;
+    memset(frame,0,sizeof frame);
+    frame[0]=frame[5]=frame[10]=frame[15]=frame[26]=1;
+    frame[20]=frame[22]=.011f;frame[21]=frame[23]=.999f;
+    frame[24]=frame[25]=.07f;frame[32]=W;frame[33]=H;
+    for(int scenario=0;scenario<5;scenario++){
+        for(int pass=0;pass<2;pass++){
+            for(int i=0;i<N;i++){
+                int x=i%W,y=i/W;
+                int wall=abs(x-W/2)<34 && y<=8;
+                int dest=abs(x-W/2-slide)<34 && y<=8;
+                z[i]=wall?.984f:1;
+                BYTE tone=wall?25:232;
+                if(scenario==1 && dest){tone=25;z[i]=.979f;}
+                if(scenario==2 && wall && pass)tone=152;
+                if(scenario==3 && !wall)tone=26;
+                if(scenario==4 && !wall)z[i]=.995f;
+                vel[i*2]=vel[i*2+1]=0;
+                if(pass && wall){z[i]=.979f;vel[2*i]=slide;}
+                memset(rawColor+4*i,tone,3);rawColor[4*i+3]=255;
+            }
+            upload_local(!pass);
+        }
+        printf("Clipped sweep %d: %.2f\n",scenario,vel[2*center]);
+        CHECK(scenario?vel[2*center]==slide:fabsf(vel[2*center])<.01f);
+    }
+    memcpy(frame,save,sizeof save);
+}
+
+// A solid blade is supported at its own previous, rotated coordinates.
+// Neither uniform translation nor an angular field over empty space
+// justifies changing how an ordinary sky crossing is composed.
+static void solid_blade_test(void){
+    ID3D11Texture2D *read=create(DXGI_FORMAT_R32_FLOAT,0);
+    static float target[N];
+    static BYTE bits[N];
+    float saved[36];memcpy(saved,frame,sizeof saved);
+    memset(frame,0,sizeof frame);
+    frame[0]=frame[5]=frame[10]=frame[15]=frame[26]=1;
+    frame[32]=W;frame[33]=H;frame[24]=frame[25]=.07f;
+    frame[20]=frame[22]=.011f;frame[21]=frame[23]=.999f;
+    memset(layer,0,sizeof layer);upload(gun,layer,16);
+    memset(reconstructed,0,sizeof reconstructed);
+    memset(bits,0,sizeof bits);
+    int center=W*(H/2)+W/2;
+    for(int mode=0;mode<3;mode++){
+        for(int step=0;step<3;step++){
+            for(int i=0;i<N;i++){
+                int x=i%W-W/2,y=i/W-H/2;
+                float slope=mode==1?0:.06f;
+                float dy=-.115f*W+slope*x;
+                int hit=step==2?abs(y)<15:mode!=2 && fabsf(y-dy)<16;
+                z[i]=hit?.943f:1;
+                vel[2*i]=hit && step==2?-slope*y:0;
+                vel[2*i+1]=hit && step==2?dy:0;
+                memset(rawColor+4*i,hit?18:235,3);rawColor[4*i+3]=255;
+            }
+            upload(g_ui,reconstructed,4);upload(g_final,rawColor,4);
+            upload_local(!step);
+            if(step==2){
+                if(!mode)CHECK(fabsf(vel[2*center+1]+.115f*W)<.05f);
+                // Isolate the composition decision from the local matcher.
+                ID3D11Resource *res=NULL;
+                ID3D11ShaderResourceView_GetResource(rider_labels(),&res);
+                upload((ID3D11Texture2D*)res,bits,1);
+                ID3D11Resource_Release(res);
+                for(int i=0;i<N;i++)if(z[i]<1)vel[2*i+1]=-.115f*W;
+                upload(g_mv,vel,8);
+            }
+            fgb_gun_layer(gunView,g_dcopy_srv,gunView,g_dcopy_srv);
+            upload(g_srout[g_n&1],rawColor,4);compose_frame(g_srout_srv[g_n&1]);
+        }
+        readback(g_d32,read,target,4);
+        int splits=0;
+        for(int y=-10;y<=10;y++)for(int x=-W/5;x<=W/5;x++)splits+=target[center+x+y*W]==1;
+        printf("Solid sweep %d, changed interior %d\n",mode,splits);
+        CHECK(mode?splits>0:splits==0);
+    }
+    memcpy(frame,saved,sizeof saved);FGB_DROP(read);
 }

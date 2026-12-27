@@ -25,7 +25,8 @@ def define(name, header="version.h"):
 
 def metadata():
     return {
-        "version": define("MOD_VERSION"), "world": int(define("MOD_WORLD")),
+        "version": define("MOD_VERSION"), "release_tag": "v" + define("MOD_VERSION"),
+        "world": int(define("MOD_WORLD")),
         "wire": int(define("FGB_PROTO", "protocol_version.h")),
         "file_version": list(map(int, define("MOD_VERSION_RC").split(","))),
         "update_sequence": int(define("MOD_VERSION_NUM")),

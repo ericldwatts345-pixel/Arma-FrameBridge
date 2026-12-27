@@ -136,6 +136,16 @@ static DWORD WINAPI bridge_present_thread(void *arg)
         LARGE_INTEGER now;
         QueryPerformanceCounter(&now);
         FgbDisplay display=b_frame_display[n%8];
+        if((bsh->helper_caps&FGB_CAP_LATE_NATIVE) &&
+           ((FgbExtended*)bsh)->frame[n%4].failed==FGB_LATE_NATIVE){
+            // The game kept its native color. Use the existing single-frame
+            // SR fallback and resume the requested mode on the next frame.
+            display.fg=0;
+            b_frame_suspended[n%8]=3;
+            b_frame_reset[n%8]=1;
+            b_frame_sr[n%8]=0;
+            fprintf(stderr,"  late native frame %u: skipping interpolation\n",n);
+        }
         if (display.fg == fg && now.QuadPart - last_report.QuadPart > 30 * qpf.QuadPart) {
             char st[512];
             p12_stats(st, sizeof st, 1);
@@ -265,7 +275,7 @@ static int bridge_main(int argc, char **argv)
     if(ext){
         sh->helper_caps|=FGB_CAP_SNAPSHOT;
         if(full && full->display_magic==FGB_DISPLAY_MAGIC){
-            sh->helper_caps|=FGB_CAP_DISPLAY|FGB_CAP_OVERLAY;
+            sh->helper_caps|=FGB_CAP_DISPLAY|FGB_CAP_OVERLAY|FGB_CAP_LATE_NATIVE;
             fprintf(stderr,"  World 24 per-frame FG, V-Sync and limit enabled\n");
         }
         fprintf(stderr,"  World 24 per-frame metadata enabled\n");
@@ -346,6 +356,9 @@ static int bridge_main(int argc, char **argv)
         // Acknowledge after queue submission, without waiting for GPU completion.
         // Never queue a game-side wait for an unsubmitted fence.
         int64_t slept;
+#ifdef TEST_LATE_NATIVE
+        if(n==200 && s)Sleep(3200);
+#endif
         int result=p12_bridge_frame(n,reset,s,display.limit_us,&slept);
         if(!result || (result==2 && !snap)){sh->error=1;break;}
         if(profile){

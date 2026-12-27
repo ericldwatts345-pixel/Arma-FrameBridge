@@ -7,7 +7,8 @@ typedef struct {
     unsigned frame, shown, fg, rw, rh;
     ULONGLONG tick;
     float jx,jy,near_,matrix[16],depth_min,depth_max;
-    unsigned passes,requested;
+    unsigned passes,requested,sr_backend,fg_backend;
+    float interior[16];
 } HistStamp;
 static int record_enabled;
 // Budget includes the packed image, all staging images and native copies.
@@ -22,7 +23,7 @@ static int history_layout(UINT W,UINT H,UINT *w,UINT *h,UINT *cap){
     double scale=fmin(1.,fmin(448./W,288./H));
     for(;;){
         *w=max(1,(int)(W*scale+.5));*h=max(1,(int)(H*scale+.5));
-        unsigned pitch=(*w+15)&~15u,rows=*h+(*h+3)/4+(*h+15)/16;
+        unsigned pitch=(*w+15)&~15u,rows=*h+(*h+3)/4+(*h+15)/16+1;
         uint64_t textures=(HIST_N+1)*16ull*pitch*rows+(*cap+1)*native;
         uint64_t cpu=21ull*(*w)*(*h)*(HIST_N+HIST_PAIR)+*cap*native+16ull*1024*1024;
         if(textures<=HISTORY_TEXTURE_BUDGET && cpu<=HISTORY_CPU_BUDGET)return 1;
@@ -86,7 +87,7 @@ static int history_init(ID3D11Resource *out) {
         if(ui && SUCCEEDED(ID3D11Device_CreateShaderResourceView(g_dev,(ID3D11Resource*)ui,NULL,&hist.in[5])))hist.layers|=2;
     }
     d.Width=(hist.w+15)&~15u;
-    d.Height=hist.h+(hist.layers?(hist.h+3)/4:0)+(hist.h+15)/16;
+    d.Height=hist.h+(hist.layers?(hist.h+3)/4:0)+(hist.h+15)/16+1;
     d.Format=DXGI_FORMAT_R32G32B32A32_UINT;
     d.Usage=D3D11_USAGE_DEFAULT; d.BindFlags=D3D11_BIND_UNORDERED_ACCESS; d.CPUAccessFlags=0;
     if(FAILED(ID3D11Device_CreateTexture2D(g_dev,&d,NULL,&hist.packed)) ||
@@ -163,6 +164,8 @@ static void history_unpack(HistJob *a,unsigned i,const D3D11_MAPPED_SUBRESOURCE 
         BYTE *row=(BYTE*)m->pData+(size_t)(start+y/16)*m->RowPitch+(y%16)*rowBytes;
         memcpy(labels+y*a->w,row,a->w);
     }
+    const BYTE *pose=(const BYTE*)m->pData+(size_t)(start+(a->h+15)/16)*m->RowPitch;
+    memcpy(a->stamps[i].interior,pose,min(4u,a->w)*16);
 }
 static void history_prior_tick(int focus,ULONGLONG now){
     HistJob *a=hist.prior;
@@ -221,10 +224,10 @@ static void history_scene(ID3D11Resource *out,const ProjKey *k) {
     ID3D11DeviceContext_CopyResource(c,(ID3D11Resource*)hist.native[j],out);
     HistStamp *s=&hist.stamps[i];
     if(k){
-        *s=(HistStamp){g_frame,fgb_shown(),g_fg,g_rw,g_rh,GetTickCount64(),g_jx,g_jy,k->near_,{0},scene_range.lo,scene_range.hi,0,0};
+        *s=(HistStamp){g_frame,fgb_shown(),g_fg,g_rw,g_rh,GetTickCount64(),g_jx,g_jy,k->near_,{0},scene_range.lo,scene_range.hi,0,0,0,0,{0}};
         memcpy(s->matrix,g_om_reproj,64);
     }else{
-        *s=(HistStamp){g_frame,fgb_shown(),0,hist.W,hist.H,GetTickCount64(),0,0,0,{0},0,1,0,0};
+        *s=(HistStamp){g_frame,fgb_shown(),0,hist.W,hist.H,GetTickCount64(),0,0,0,{0},0,1,0,0,0,0,{0}};
         s->matrix[0]=s->matrix[5]=s->matrix[10]=s->matrix[15]=1;
     }
     hist.pending=1;
@@ -235,7 +238,7 @@ fail:
 }
 static void history_pack(ID3D11ShaderResourceView *before,unsigned frame_fg,unsigned passes,
                          ID3D11ShaderResourceView *local,ID3D11ShaderResourceView *sweep,unsigned requested,
-                         ID3D11ShaderResourceView *raster){
+                         ID3D11ShaderResourceView *raster,ID3D11ShaderResourceView *interior){
     // Continue an existing in-game rolling buffer through camera-less
     // map/menu frames. Only the focused game's own render target is read.
     if((passes&WORLD_NO_SCENE) && hist.cs && fgb_final_tex())
@@ -246,33 +249,37 @@ static void history_pack(ID3D11ShaderResourceView *before,unsigned frame_fg,unsi
     HistStamp *s=&hist.stamps[i];
     if(s->frame!=g_frame || !history_focus())return;
     s->fg=frame_fg;s->passes=passes;s->requested=requested;
+    // A mixed-mode capture can span a switch. Snapshot the two provider
+    // choices here, before the asynchronous writer sees a different mode.
+    s->sr_backend=(passes&WORLD_NO_SCENE)?0:fgb_sr_backend();
+    s->fg_backend=frame_fg?fgb_fg_backend():0;
     history_switch(s);
     ID3D11DeviceContext *c=g_ctx;
-    ID3D11ShaderResourceView *inputs[10]={(passes&WORLD_NO_SCENE)?hist.views[j]:hist.in[0],hist.views[j],hist.in[2],hist.in[3],
-        before?before:hist.in[3],hist.in[4],hist.in[5],local,sweep,raster};
+    ID3D11ShaderResourceView *inputs[11]={(passes&WORLD_NO_SCENE)?hist.views[j]:hist.in[0],hist.views[j],hist.in[2],hist.in[3],
+        before?before:hist.in[3],hist.in[4],hist.in[5],local,sweep,raster,interior};
     struct {UINT w,h,rw,rh; float m[16],jx,jy,pad[2];} params={hist.w,hist.h,s->rw,s->rh,{0},s->jx,s->jy,{(float)hist.layers,raster && (passes&WORLD_RIDER)?s->depth_min:-1.f}};
     memcpy(params.m,s->matrix,64);
     ID3D11DeviceContext_UpdateSubresource(c,(ID3D11Resource*)hist.cb,0,NULL,&params,0,0);
     ID3D11ComputeShader *cs=NULL;
     ID3D11ClassInstance *classes[256]; UINT n=256;
-    ID3D11ShaderResourceView *views[10];
+    ID3D11ShaderResourceView *views[11];
     ID3D11UnorderedAccessView *uav;
     ID3D11Buffer *cb;
     ID3D11DeviceContext_CSGetShader(c,&cs,classes,&n);
-    ID3D11DeviceContext_CSGetShaderResources(c,0,10,views);
+    ID3D11DeviceContext_CSGetShaderResources(c,0,11,views);
     ID3D11DeviceContext_CSGetUnorderedAccessViews(c,0,1,&uav);
     ID3D11DeviceContext_CSGetConstantBuffers(c,0,1,&cb);
     ID3D11DeviceContext_CSSetShader(c,hist.cs,NULL,0);
     ID3D11DeviceContext_CSSetConstantBuffers(c,0,1,&hist.cb);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c,0,1,&hist.uav,NULL);
-    ID3D11DeviceContext_CSSetShaderResources(c,0,10,inputs);
+    ID3D11DeviceContext_CSSetShaderResources(c,0,11,inputs);
     ID3D11DeviceContext_Dispatch(c,(hist.w+7)/8,(hist.h+7)/8,1);
-    ID3D11DeviceContext_CSSetShaderResources(c,0,10,views);
+    ID3D11DeviceContext_CSSetShaderResources(c,0,11,views);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c,0,1,&uav,NULL);
     ID3D11DeviceContext_CSSetConstantBuffers(c,0,1,&cb);
     ID3D11DeviceContext_CSSetShader(c,cs,classes,n);
     for(UINT v=0;v<n;v++)if(classes[v])ID3D11ClassInstance_Release(classes[v]);
-    for(int v=0;v<10;v++)if(views[v])ID3D11ShaderResourceView_Release(views[v]);
+    for(int v=0;v<11;v++)if(views[v])ID3D11ShaderResourceView_Release(views[v]);
     if(uav)ID3D11UnorderedAccessView_Release(uav);
     if(cb)ID3D11Buffer_Release(cb);
     if(cs)ID3D11ComputeShader_Release(cs);
@@ -313,7 +320,9 @@ static int history_save(HistJob *a){
     for(int k=0;k<16;k++)fprintf(csv,",m%d",k);
     fprintf(csv,",depth_min,depth_max,game_reset,hand_pass,sky_pass,fg_compare,no_depth,low_depth,low_fast,sky,sky_zero,layer_flags,ui_nonzero,ui_opaque,final_changed");
     fprintf(csv,",fg_requested,no_scene,overlay_pause,local_pass,sweep_pass,fast_before,matched,stationary,rotation,sky_restored,exposed,separated");
-    fprintf(csv,",pose_gap,rotor_plane,pose_visible,pose_hidden,revealed,terrain_split,sky_depths,spatial_crossings,near_world,hand_underlay,underlay_extreme,carried_repaired,carried_fast");
+    fprintf(csv,",pose_gap,rotor_plane,pose_visible,pose_hidden,revealed,terrain_split,sky_depths,spatial_crossings,near_world,hand_underlay,underlay_extreme,carried_repaired,carried_fast,sr_backend,fg_backend");
+    fprintf(csv,",interior_view,interior,interior_solved,interior_agreement,interior_coverage");
+    for(int k=0;k<12;k++)fprintf(csv,",interior_pose%d",k);
     unsigned hdr[]={a->w,a->h,DXGI_FORMAT_R32G32B32A32_UINT},n=a->w*a->h;
     UINT *preview=malloc(n*4);
     int ok=preview!=NULL;
@@ -413,6 +422,10 @@ static int history_save(HistJob *a){
         fprintf(csv,",%u,%u,%u,%u,%u,%u",labels[6],labels[7],pose,hidden,reveal,terrain);
         fprintf(csv,",%u,%u,%u",skyDepth,crossing,nearWorld);
         fprintf(csv,",%u,%u,%u,%u",hands.samples,hands.extreme,hands.repaired,hands.fast);
+        fprintf(csv,",%s,%s",s->sr_backend==2?"fsr":s->sr_backend==1?"dlss":"off",
+                s->fg_backend==2?"fsr":s->fg_backend==1?"dlssg":"off");
+        fprintf(csv,",%u",!!(s->passes&WORLD_INTERIOR_VIEW));
+        for(int k=0;k<16;k++)fprintf(csv,",%.9g",s->interior[k]);
         extra[0]=records;
         if(fwrite(extra,(1+2*records)*sizeof(UINT),1,inputs)!=1){ok=0;break;}
         ok=history_file(a,i,L".raw",hdr,sizeof hdr,raw,n*16) && history_bmp(a,i,0,preview);
@@ -442,8 +455,8 @@ static void history_enable(int on){
         fgb_history_callback(history_pack);
     }
     fgp_record(record_enabled,hist.saves>=HIST_LIMIT?-1:0);
-    if(g_log)g_log("capture history %s, 384 MiB texture budget, 12 GiB storage budget, existing files retained",
-        record_enabled?"on":"off");
+    if(g_log)g_log("capture history %s, 384 MiB texture budget, %u GiB storage budget, existing files retained",
+        record_enabled?"on":"off",(unsigned)(CAPTURE_BUDGET>>30));
 }
 static DWORD WINAPI history_write(void *arg){
     HistJob *a=arg;
@@ -484,7 +497,8 @@ static void history_finish(int result){
     if(ok && hist.job && hist.job->prior)
         g_log("World 24 prior-mode: %u frames at %ux, %s",hist.job->prior->n,
               hist.job->prior->stamps[0].fg+1,hist.job->priorOK?"saved":"FAILED");
-    g_log("World 24 history %ls: %u prior, %u following, %s",hist.job?hist.job->dir:L"",hist.before,hist.post,ok?"saved":"FAILED");
+    const char *status=ok?"saved":result==-3?"FAILED (capture storage limit)":result==-2?"FAILED (low disk space)":"FAILED";
+    g_log("World 24 history %ls: %u prior, %u following, %s",hist.job?hist.job->dir:L"",hist.before,hist.post,status);
     fgp_capture_note(hist.saves,ok?(hist.before==HIST_PRE && hist.post==min(HIST_POST,hist.cap/2) && (!hist.job || !hist.job->prior || hist.job->priorOK)?1:2):result<0?result:0,HIST_LIMIT);
     history_free(hist.job); hist.job=NULL;
     hist.before=hist.post=hist.read=hist.queued=hist.count=hist.fc=0;

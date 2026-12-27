@@ -2,7 +2,7 @@
 // Both writers enforce a common cap across sessions. Enumeration and I/O
 // happen only on worker threads. Never prune a user's captures. Recognize
 // this format's PID/tick names and skip reparse points at every level.
-#define CAPTURE_BUDGET (12ull<<30)
+#define CAPTURE_BUDGET (16ull<<30)
 #define CAPTURE_RESERVE (2ull<<30)
 #define CAPTURE_PREFIX L"World24-"
 static SRWLOCK capture_io=SRWLOCK_INIT;

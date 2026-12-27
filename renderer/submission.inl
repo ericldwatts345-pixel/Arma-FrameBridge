@@ -39,6 +39,7 @@ static UINT64 completion(ID3D11Fence *f){
 static volatile LONG switch_cancel;
 static int clean_exit;
 static int g_limit_auto;
+static int late_sr_pending;
 static uint32_t submitted_sr=UINT32_MAX, output_sr=UINT32_MAX;
 static int signal_inputs(uint64_t value){
     if(__atomic_load_n(&waits_closed,__ATOMIC_ACQUIRE))return 0;

@@ -131,9 +131,11 @@ static ID3D11Resource *gun_history_source(void) {
     }
     return src;
 }
+#include "sight.inl"
 // The vector callback decides which layers are current. Choose the
 // destination only after that decision. The shared handle stays stable.
 static void scene_color(ID3D11Resource *input,UINT rw,UINT rh,float jx,float jy){
+    sight.valid=0;
     int fill=(g_gl_frame==g_n || g_lr_frame==g_n) && !g_gl_fail;
     if(fill && !g_gl_ps && !gl_init())g_gl_fail=1;
     fill=fill && !g_gl_fail && g_gli_cs;
@@ -151,9 +153,9 @@ static void scene_color(ID3D11Resource *input,UINT rw,UINT rh,float jx,float jy)
     float k[4] = {(float)rw, (float)rh, rm ? 1.0f : 0.0f, (float)g_fill_mode};
     ID3D11DeviceContext_UpdateSubresource(c, (ID3D11Resource *)g_gl_cb, 0, NULL, k, 0, 0);
     ID3D11ComputeShader *ocs = NULL; ID3D11ClassInstance *oci[D3D11_SHADER_MAX_INTERFACES]; UINT onci = _countof(oci);
-    ID3D11ShaderResourceView *osrv[13] = {0}; ID3D11UnorderedAccessView *ouav[4] = {0}; ID3D11Buffer *ocb[2] = {0};
+    ID3D11ShaderResourceView *osrv[14] = {0}; ID3D11UnorderedAccessView *ouav[4] = {0}; ID3D11Buffer *ocb[2] = {0};
     ID3D11DeviceContext_CSGetShader(c, &ocs, oci, &onci);
-    ID3D11DeviceContext_CSGetShaderResources(c, 0, 13, osrv);
+    ID3D11DeviceContext_CSGetShaderResources(c, 0, 14, osrv);
     ID3D11DeviceContext_CSGetUnorderedAccessViews(c, 0, 4, ouav);
     ID3D11DeviceContext_CSGetConstantBuffers(c, 0, 2, ocb);
     int gl = g_gl_frame == g_n, lr = g_lr_frame == g_n;
@@ -162,26 +164,29 @@ static void scene_color(ID3D11Resource *input,UINT rw,UINT rh,float jx,float jy)
     int use = sky && invalid_depth_frame!=g_n && g_dcopy_srv && g_cb && g_mv_uav && g_d32_uav;
     if (use) separated_n=g_n;
     int background=use && early_n==g_n && early_z;
-    ID3D11Resource *source=use ? gun_history_source() : NULL;
+    ID3D11Resource *source=use && !cabin_camera() ? gun_history_source() : NULL;
     ID3D11ShaderResourceView *field=use && prior_valid && hand.valid && hand.frame==g_n && !g_reset_next && !discontinuity ? hand.view : NULL;
-    ID3D11ShaderResourceView *in[13] = {direct?g_gl_orig_srv:g_gl_hud_srv, gl ? g_gl_in[0] : NULL, gl ? g_gl_in[1] : NULL, use ? g_dcopy_srv : g_gl_d32_srv, lr ? g_lr_in[0] : NULL, lr ? g_lr_in[1] : NULL,
+    ID3D11ShaderResourceView *in[14] = {direct?g_gl_orig_srv:g_gl_hud_srv, gl ? g_gl_in[0] : NULL, gl ? g_gl_in[1] : NULL, use ? g_dcopy_srv : g_gl_d32_srv, lr ? g_lr_in[0] : NULL, lr ? g_lr_in[1] : NULL,
         sky ? g_gl_in[2] : NULL, sky ? g_gl_in[3] : NULL, background ? early_rgb : NULL, background ? early_z : NULL,
-        source && !g_reset_next && !discontinuity && gun_history_valid && gun_history_n+1==g_n ? gun_history_srv : NULL,field,field ? prior_depth_srv : NULL};
+        source && !g_reset_next && !discontinuity && gun_history_valid && gun_history_n+1==g_n ? gun_history_srv : NULL,field,use && prior_valid ? prior_depth_srv : NULL,
+        use?cabin_fit():NULL};
     // Missing reference -> retain geometry fallback, omit all three
     // barriers and both group searches. Never match unseeded history.
     int single=(!in[6] || !in[10]) && g_single_cs;
     work.quick+=single;
     ID3D11DeviceContext_CSSetShader(c,single?g_single_cs:g_gli_cs,NULL,0);
-    ID3D11DeviceContext_CSSetShaderResources(c, 0, 13, in);
+    ID3D11DeviceContext_CSSetShaderResources(c, 0, 14, in);
     ID3D11UnorderedAccessView *uv[4] = {g_gli_uav, rm ? g_react_uav : NULL, use ? g_d32_uav : NULL, use ? g_mv_uav : NULL};
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c, 0, 4, uv, NULL);
     ID3D11Buffer *cb[2]={g_gl_cb,use ? g_cb : NULL};
     ID3D11DeviceContext_CSSetConstantBuffers(c, 0, 2, cb);
     ID3D11DeviceContext_Dispatch(c, (rw + 7) / 8, (rh + 7) / 8, 1);
     if (rm) { g_react_frame = g_n; g_gl_react_frames++; }   // the mask holds this frame's glass (kept for the helper)
-    ID3D11ShaderResourceView *nsrv[13] = {0}; ID3D11UnorderedAccessView *nuav[4] = {0};
-    ID3D11DeviceContext_CSSetShaderResources(c, 0, 13, nsrv);
+    ID3D11ShaderResourceView *nsrv[14] = {0}; ID3D11UnorderedAccessView *nuav[4] = {0};
+    ID3D11DeviceContext_CSSetShaderResources(c, 0, 14, nsrv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c, 0, 4, nuav, NULL);
+    if(sky && g_sr && !lr && !cabin_camera() && g_h>=720 && g_h<=3600 && g_w>=g_h && g_gl_in[0])
+        sight_extract(in[0],rm);
     if (source) {
         if (gun_history) {
             ID3D11DeviceContext_CopyResource(c,(ID3D11Resource *)gun_history,source);
@@ -195,12 +200,12 @@ static void scene_color(ID3D11Resource *input,UINT rw,UINT rh,float jx,float jy)
     }
     g_gl_orig_n=g_n;
     ID3D11DeviceContext_CSSetShader(c, ocs, onci ? oci : NULL, onci);
-    ID3D11DeviceContext_CSSetShaderResources(c, 0, 13, osrv);
+    ID3D11DeviceContext_CSSetShaderResources(c, 0, 14, osrv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c, 0, 4, ouav, NULL);
     ID3D11DeviceContext_CSSetConstantBuffers(c, 0, 2, ocb);
     if (ocs) ID3D11ComputeShader_Release(ocs);
     for (UINT i = 0; i < onci; i++) if (oci[i]) ID3D11ClassInstance_Release(oci[i]);
-    for (int i = 0; i < 13; i++) if (osrv[i]) ID3D11ShaderResourceView_Release(osrv[i]);
+    for (int i = 0; i < 14; i++) if (osrv[i]) ID3D11ShaderResourceView_Release(osrv[i]);
     for (int i = 0; i < 4; i++) if (ouav[i]) ID3D11UnorderedAccessView_Release(ouav[i]);
     for (int i=0;i<2;i++) if (ocb[i]) ID3D11Buffer_Release(ocb[i]);
 }
@@ -215,7 +220,7 @@ static void fs_draw(ID3D11RenderTargetView *const *t, ID3D11BlendState *const *t
     ID3D11DeviceContext_RSGetViewports(c, &nvp, vp);
     ID3D11RasterizerState *rs = NULL; ID3D11DepthStencilState *dss = NULL; UINT sref = 0; ID3D11BlendState *bs = NULL; FLOAT bf[4]; UINT bm;
     ID3D11VertexShader *vs = NULL; ID3D11PixelShader *ps = NULL; ID3D11GeometryShader *gs = NULL; ID3D11HullShader *hs = NULL; ID3D11DomainShader *ds = NULL;
-    ID3D11InputLayout *il = NULL; D3D11_PRIMITIVE_TOPOLOGY topo; ID3D11ShaderResourceView *srv[7] = {0}; ID3D11Buffer *pcb = NULL;
+    ID3D11InputLayout *il = NULL; D3D11_PRIMITIVE_TOPOLOGY topo; ID3D11ShaderResourceView *srv[9] = {0}; ID3D11Buffer *pcb = NULL;
     ID3D11DeviceContext_RSGetState(c, &rs);
     ID3D11DeviceContext_OMGetDepthStencilState(c, &dss, &sref);
     ID3D11DeviceContext_OMGetBlendState(c, &bs, bf, &bm);
@@ -228,12 +233,12 @@ static void fs_draw(ID3D11RenderTargetView *const *t, ID3D11BlendState *const *t
     GET_LINKS(c,DS,ds);
     ID3D11DeviceContext_IAGetInputLayout(c, &il);
     ID3D11DeviceContext_IAGetPrimitiveTopology(c, &topo);
-    ID3D11DeviceContext_PSGetShaderResources(c, 0, 7, srv);
+    ID3D11DeviceContext_PSGetShaderResources(c, 0, 9, srv);
     ID3D11DeviceContext_PSGetConstantBuffers(c, 0, 1, &pcb);
 
     D3D11_VIEWPORT full = {0, 0, (float)g_w, (float)g_h, 0, 1};
-    ID3D11ShaderResourceView *ns[7] = {0};
-    for (int i = 0; i < nin && i < 7; i++) ns[i] = in[i];
+    ID3D11ShaderResourceView *ns[9] = {0};
+    for (int i = 0; i < nin && i < 9; i++) ns[i] = in[i];
     g_own_draw = 1;
     ID3D11DeviceContext_RSSetViewports(c, 1, &full);
     ID3D11DeviceContext_RSSetState(c, g_gl_rs);
@@ -245,7 +250,7 @@ static void fs_draw(ID3D11RenderTargetView *const *t, ID3D11BlendState *const *t
     ID3D11DeviceContext_DSSetShader(c, NULL, NULL, 0);
     ID3D11DeviceContext_IASetInputLayout(c, NULL);
     ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ID3D11DeviceContext_PSSetShaderResources(c, 0, 7, ns);
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, 9, ns);
     ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &g_gl_cb);
     for (int i = 0; i < nt; i++) {
         ID3D11DeviceContext_OMSetBlendState(c, tb[i], NULL, 0xFFFFFFFF);
@@ -269,12 +274,12 @@ static void fs_draw(ID3D11RenderTargetView *const *t, ID3D11BlendState *const *t
     c->lpVtbl->DSSetShader(c,ds,LINKS(ds));DROP_LINKS(ds);
     ID3D11DeviceContext_IASetInputLayout(c, il);
     ID3D11DeviceContext_IASetPrimitiveTopology(c, topo);
-    ID3D11DeviceContext_PSSetShaderResources(c, 0, 7, srv);
+    ID3D11DeviceContext_PSSetShaderResources(c, 0, 9, srv);
     ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &pcb);
 #define REL(x) if (x) (x)->lpVtbl->Release(x)
     for (int i = 0; i < 8; i++) REL(rtv[i]);
     REL(dsv); REL(rs); REL(dss); REL(bs); REL(vs); REL(ps); REL(gs); REL(hs); REL(ds); REL(il); REL(pcb);
-    for (int i = 0; i < 7; i++) REL(srv[i]);
+    for (int i = 0; i < 9; i++) REL(srv[i]);
 #undef REL
 }
 static int gl_targets(ID3D11RenderTargetView *backbuffer,ID3D11RenderTargetView **t){
@@ -295,8 +300,9 @@ static void gun_composite(ID3D11RenderTargetView *backbuffer, UINT rw, UINT rh, 
     float k[4] = {(float)rw / g_w, (float)rh / g_h, jx, jy};
     // shortcut: without the fill (no typed UAV of the HUD-less format) both pictures are the one DLSS got - the glass
     // laid over the glass still in it (darker); every D3D11.0 GPU has typed UAVs of Arma's formats
-    ID3D11ShaderResourceView *in[7] = {g_gl_orig_n == g_n ? g_gl_orig_srv : g_gl_hud_srv, g_gl_in[0], g_gl_in[1], g_gl_in[2], g_gl_in[3], separated_n == g_n ? g_dcopy_srv : g_gl_d32_srv, g_gl_hud_srv};
-    fs_draw(t, tb, nt, g_gl_ps, in, 7, k);
+    ID3D11ShaderResourceView *in[9] = {g_gl_orig_n == g_n ? g_gl_orig_srv : g_gl_hud_srv, g_gl_in[0], g_gl_in[1], g_gl_in[2], g_gl_in[3], separated_n == g_n ? g_dcopy_srv : g_gl_d32_srv, g_gl_hud_srv,
+        backbuffer && sight.valid && sight.frame==g_n ? sight.light : NULL,cabin_pose()};
+    fs_draw(t, tb, nt, g_gl_ps, in, 9, k);
     g_gl_frames++;
 }
 // a scope lens's reticle (DLSS_LOG 64), from the lens drawn over white and over black at the output size: how much of the
@@ -357,9 +363,9 @@ static void lens_paste(ID3D11Resource *backbuffer) {
     }
     ID3D11DeviceContext_CopyResource(g_ctx, (ID3D11Resource *)g_lp_bb, backbuffer);
     ID3D11RenderTargetView *t[1] = {frame_ui}; ID3D11BlendState *tb[1] = {g_gl_bs};
-    ID3D11ShaderResourceView *in[2] = {g_gl_in[2], g_lp_srv};
+    ID3D11ShaderResourceView *in[3] = {g_gl_in[2], g_lp_srv, cabin_pose()};
     float k[4] = {0};
-    fs_draw(t, tb, 1, g_lp_ps, in, 2, k);
+    fs_draw(t, tb, 1, g_lp_ps, in, 3, k);
 }
 
 static ID3D11ShaderResourceView *rider_labels(void);
@@ -374,34 +380,34 @@ static void recover_scene(UINT rw,UINT rh,float jx,float jy,int filter,int scale
     sky.valid=track;
     ID3D11DeviceContext_UpdateSubresource(g_ctx, (ID3D11Resource *)g_sharp_cb, 0, NULL, k, 0, 0);
     ID3D11ComputeShader *ocs = NULL; ID3D11ClassInstance *oci[D3D11_SHADER_MAX_INTERFACES]; UINT onci = _countof(oci);
-    ID3D11ShaderResourceView *osrv[8] = {0}; ID3D11UnorderedAccessView *ouav[2] = {0}; ID3D11Buffer *ocb[2] = {0};
+    ID3D11ShaderResourceView *osrv[10] = {0}; ID3D11UnorderedAccessView *ouav[2] = {0}; ID3D11Buffer *ocb[2] = {0};
     ID3D11DeviceContext_CSGetShader(g_ctx, &ocs, oci, &onci);
-    ID3D11DeviceContext_CSGetShaderResources(g_ctx, 0, 8, osrv);
+    ID3D11DeviceContext_CSGetShaderResources(g_ctx, 0, 10, osrv);
     ID3D11DeviceContext_CSGetUnorderedAccessViews(g_ctx, 0, 2, ouav);
     ID3D11DeviceContext_CSGetConstantBuffers(g_ctx, 0, 2, ocb);
     ID3D11ShaderResourceView *bias=filter && prior_valid && !fallback && g_dcopy_srv ? phase_measure() : NULL;
     ID3D11DeviceContext_CSSetShader(g_ctx, g_sharp_cs, NULL, 0);
-    ID3D11ShaderResourceView *inputs[8] = {g_srout_srv[g_n % 2], (filter || scale_fallback) ? g_scene_srv : NULL,
+    ID3D11ShaderResourceView *inputs[10] = {g_srout_srv[g_n % 2], (filter || scale_fallback) ? g_scene_srv : NULL,
         filter && g_gl_frame == g_n && !g_gl_fail ? g_gl_in[2] : NULL, filter ? g_motion_srv : NULL,
         track ? g_dcopy_srv : NULL, k[3]==3 ? sky.read[1-(g_n&1)] : NULL,bias,
-        filter && prior_valid && !fallback?rider_labels():NULL};
+        filter && prior_valid && !fallback?rider_labels():NULL,filter?cabin_pose():NULL,track?prior_depth_srv:NULL};
     ID3D11UnorderedAccessView *outputs[2]={g_sharp_uav,track?sky.write[g_n&1]:NULL};
     ID3D11Buffer *constants[2]={g_sharp_cb,track?g_cb:NULL};
-    ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 8, inputs);
+    ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 10, inputs);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, outputs, NULL);
     ID3D11DeviceContext_CSSetConstantBuffers(g_ctx, 0, 2, constants);
     ID3D11DeviceContext_Dispatch(g_ctx, (g_w + 7) / 8, (g_h + 7) / 8, 1);
-    ID3D11ShaderResourceView *nsrv[8] = {0};
+    ID3D11ShaderResourceView *nsrv[10] = {0};
     ID3D11UnorderedAccessView *nuav[2] = {0};
-    ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 8, nsrv);
+    ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 10, nsrv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, nuav, NULL);
     ID3D11DeviceContext_CSSetShader(g_ctx, ocs, onci ? oci : NULL, onci);
-    ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 8, osrv);
+    ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 10, osrv);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, ouav, NULL);
     ID3D11DeviceContext_CSSetConstantBuffers(g_ctx, 0, 2, ocb);
     if (ocs) ID3D11ComputeShader_Release(ocs);
     for (UINT i = 0; i < onci; i++) if (oci[i]) ID3D11ClassInstance_Release(oci[i]);
-    for (int i = 0; i < 8; i++) if (osrv[i]) ID3D11ShaderResourceView_Release(osrv[i]);
+    for (int i = 0; i < 10; i++) if (osrv[i]) ID3D11ShaderResourceView_Release(osrv[i]);
     for (int i=0;i<2;i++) {
         if(ouav[i])ID3D11UnorderedAccessView_Release(ouav[i]);
         if(ocb[i])ID3D11Buffer_Release(ocb[i]);

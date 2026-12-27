@@ -792,7 +792,7 @@ static float g_om_reproj[16];   // the camera's reprojection (om_vp_note, below)
 // blended ones (glass) drawn twice more with the game's own shaders and states - [0] at the render size into the top left
 // (the game's viewport and jitter), [1] at the output size without the jitter - into our HDR colour and depth, cleared at
 // the frame's first such draw
-static int g_gl_now; static unsigned g_gl_frame=~0u,g_gl_draws,g_gl_handed;
+static int g_gl_now,g_gl_shared; static unsigned g_gl_frame=~0u,g_gl_draws,g_gl_handed;
 static ID3D11ShaderResourceView *g_wdp_srv,*g_lm_saved;
 static D3D11_VIEWPORT g_lm_vp[16]; static UINT g_lm_nvp; static D3D11_RECT g_lm_sc[16]; static UINT g_lm_nsc;
 static int g_lm_now;
@@ -867,8 +867,8 @@ static void quick_scene(ID3D11Resource *out) {
     ID3D11Texture2D *tex[]={early_frame==g_frame ? early_color : NULL,
         g_wdp_frame==g_frame ? g_wdp : NULL, fgb_dlss_in(), fgb_depth_tex(), fgb_mv_texture(),
         g_sr_on ? fgb_sr_out() : NULL, (ID3D11Texture2D *)out,
-        g_gl_frame==g_frame ? gun[0].color : NULL, g_gl_frame==g_frame ? gun[1].color : NULL,
-        g_gl_frame==g_frame ? gun[0].depth : NULL,g_gl_frame==g_frame ? gun[1].depth : NULL};
+        g_gl_frame==g_frame ? gun[0].color : NULL, g_gl_frame==g_frame ? gun[!g_gl_shared].color : NULL,
+        g_gl_frame==g_frame ? gun[0].depth : NULL,g_gl_frame==g_frame ? gun[!g_gl_shared].depth : NULL};
     static const wchar_t *names[]={L"early",L"wdp",L"din",L"dz",L"mv",L"sr",L"out",L"glr",L"glo",L"gldr",L"gldo"};
     for (unsigned i=0;i<_countof(tex);i++) if (tex[i]) mc_tex((ID3D11Resource *)tex[i],names[i]);
 }
@@ -985,7 +985,10 @@ static int wm_apply(ID3D11ShaderResourceView *depth, float jx, float jy) {
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, wuv, NULL);
     ID3D11DeviceContext_Dispatch(g_ctx,(rw+7)/8,(rh+7)/8,1);
     if (k[21] > 0) fgb_background(early_frame==g_frame ? early_srv : NULL,g_wdp_srv);
-    if (g_gl_frame == g_frame) { fgb_gun_layer(gun[0].read, gun[0].depthRead, gun[1].read, gun[1].depthRead); g_gl_handed++; }
+    if (g_gl_frame == g_frame) {
+        fgb_gun_layer(gun[0].read,gun[0].depthRead,gun[!g_gl_shared].read,gun[!g_gl_shared].depthRead);
+        g_gl_handed++;
+    }
     ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 4, osrv);
     ID3D11DeviceContext_CSSetShader(g_ctx, ocs, onci ? oci : NULL, onci);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, ouav, NULL);
@@ -1669,6 +1672,7 @@ static HRESULT STDMETHODCALLTYPE present_body(IDXGISwapChain *sc, UINT sync, UIN
         DXGI_SWAP_CHAIN_DESC d;
         ID3D11Resource *bb = backbuffer();
         if (bb && SUCCEEDED(IDXGISwapChain_GetDesc(sc, &d))) {
+            fgb_check_late_sr();
             if (d.BufferDesc.Width != g_live_w || d.BufferDesc.Height != g_live_h || !bridge_descriptor(&d,g_live_w,g_live_h) || !fgb_active()) {
                 // shortcut: a resize (or a helper that died) ends the bridge for the session; restart the game to get it back
                 g_log("frame bridge: back buffer %ux%u (was %ux%u), helper %s - bridge off until the game restarts", d.BufferDesc.Width,

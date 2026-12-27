@@ -135,32 +135,33 @@ static int compose_frame(ID3D11ShaderResourceView *scene) {
         ID3D11DeviceContext_ClearUnorderedAccessViewFloat(c,sweep.out[1-now],empty);
     }
     sweep.valid=separate;sweep.last=g_n;
-    ID3D11ShaderResourceView *prev[12],*in[12]={scene,compose.layer,compose.final,
+    ID3D11ShaderResourceView *prev[13],*in[13]={scene,compose.layer,compose.final,
         ready?g_srout_srv[(g_n+1)%2]:NULL,g_gl_frame==g_n && !g_gl_fail?g_gl_in[2]:NULL,
         ready?g_mvobj_srv:NULL,ready && !separate?g_gl_d32_srv:NULL,ready?compose.worldDepthView:NULL,rotation_frame==g_n?rotation_srv:NULL,
-        ready?rider_labels():NULL,separate?g_dcopy_srv:NULL,separate?sweep.in[1-now]:NULL};
+        ready?rider_labels():NULL,separate?g_dcopy_srv:NULL,separate?sweep.in[1-now]:NULL,
+        separate && rotor.valid && rotor.last==g_n?rotor.model[now]:NULL};
     ID3D11UnorderedAccessView *outs[6],*targets[6]={compose.out[0],measure?compose.out[1]:NULL,ready?g_mv_uav:NULL,
         separate?sweep.out[now]:NULL,separate?g_sharp_uav:NULL,separate?g_d32_uav:NULL};
     ID3D11Buffer *oldCB=NULL,*cb=ready?g_cb:NULL;
     ID3D11DeviceContext_CSGetConstantBuffers(c,0,1,&oldCB);
     ID3D11DeviceContext_CSSetConstantBuffers(c,0,1,&cb);
     ID3D11DeviceContext_CSGetShader(c,&old,ci,&n);
-    ID3D11DeviceContext_CSGetShaderResources(c,0,12,prev);
+    ID3D11DeviceContext_CSGetShaderResources(c,0,13,prev);
     ID3D11DeviceContext_CSGetUnorderedAccessViews(c,0,6,outs);
     ID3D11DeviceContext_CSSetShader(c,measure?compose.stats:compose.cs,NULL,0);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c,0,6,targets,NULL);
-    ID3D11DeviceContext_CSSetShaderResources(c,0,12,in);
+    ID3D11DeviceContext_CSSetShaderResources(c,0,13,in);
     ID3D11DeviceContext_Dispatch(c,(g_w+7)/8,(g_h+7)/8,1);
     ID3D11UnorderedAccessView *empty[6]={0};
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c,0,6,empty,NULL);
-    ID3D11DeviceContext_CSSetShaderResources(c,0,12,prev);
+    ID3D11DeviceContext_CSSetShaderResources(c,0,13,prev);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(c,0,6,outs,NULL);
     ID3D11DeviceContext_CSSetShader(c,old,n?ci:NULL,n);
     ID3D11DeviceContext_CSSetConstantBuffers(c,0,1,&oldCB);
     if(oldCB)ID3D11Buffer_Release(oldCB);
     if(old) ID3D11ComputeShader_Release(old);
     for(UINT i=0;i<n;i++)if(ci[i])ID3D11ClassInstance_Release(ci[i]);
-    for(int i=0;i<12;i++)if(prev[i])ID3D11ShaderResourceView_Release(prev[i]);
+    for(int i=0;i<13;i++)if(prev[i])ID3D11ShaderResourceView_Release(prev[i]);
     for(int i=0;i<6;i++)if(outs[i])ID3D11UnorderedAccessView_Release(outs[i]);
     if(separate)ID3D11DeviceContext_CopyResource(c,(ID3D11Resource*)g_srout[now],(ID3D11Resource*)g_sharp);
     if(compose.worldDepth && g_d32)

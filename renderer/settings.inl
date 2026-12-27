@@ -59,7 +59,7 @@ static void scope_tick(float fx) {
     g_scope_run = 0;
     g_scoped = want;
     fgb_set_scoped(want);
-    g_log(want ? "frame bridge: scoped (zoom %.2f, hip %.2f) - the lens's motion measured" : "frame bridge: scope down (zoom %.2f, hip %.2f)", fx, g_fx_min);
+    g_log(want ? "frame bridge: zoom hint on (fx %.2f, minimum %.2f)" : "frame bridge: zoom hint off (fx %.2f, minimum %.2f)", fx, g_fx_min);
 }
 // after the frame went to the helper: the render size asked of Arma (its own set-render-size method; armarender.c)
 static void render_request(void) {   // Arma's main thread only (input_tick)

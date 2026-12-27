@@ -2,7 +2,7 @@
 
 #define SWEEP_HLSL \
     "Texture2D<float> localChoice:register(t9),rawDepth:register(t10);\n" \
-    "Texture2D<float4> oldPlate:register(t11);\n" \
+    "Texture2D<float4> oldPlate:register(t11),spinModel:register(t12);\n" \
     "RWTexture2D<unorm float4> nextPlate:register(u3),background:register(u4);\n" \
     "RWTexture2D<float> taggedZ:register(u5);\n" \
     "// Test linearity of projected inverse depth across the card. A curved\n" \
@@ -208,6 +208,11 @@
     "    float zOut=1;float2 flowOut=rot;float3 bgOut=hist.rgb;\n" \
     "    uint code=uint(round(localChoice[p]*255));\n" \
     "    bool disk=(code&7)==7;\n" \
+    "    // A tracked solid rotor gets true intermediate motion. Lifting\n" \
+    "    // random portions of it as an overlay leaves holes inside the blade.\n" \
+    "    // Retain the separate path for a verified translucent disc.\n" \
+    "    if(!disk && z>.83 && z<.992 && spinModel[int2(2,32)].x>0 &&\n" \
+    "       peak(h)<.45 && length(rot)<.05*size.x)unmasked=false;\n" \
     "    if(unmasked && d>=farZ && z>=.9999998){\n" \
     "        uint age=(state>=10 && state<24) || state>=30?9:state>=24?1:max(1,int(state)-1);\n" \
     "        tracked=float4(h,age/255.);\n" \

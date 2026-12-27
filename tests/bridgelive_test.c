@@ -209,6 +209,7 @@ void fgb_gun_layer(ID3D11ShaderResourceView *cr, ID3D11ShaderResourceView *dr, I
     s_gl[0] = cr; s_gl[1] = dr; s_gl[2] = co; s_gl[3] = dout; s_gl_fr = g_fr;
 }
 unsigned fgb_gun_layer_frames(void) { return 0; }
+int fgb_share_near_replay(void) { return 0; }
 static int s_lr_fr = -1, s_lr_ok, s_lr_bad;   // the lens over white / black handed over (DLSS_LOG 64)
 void fgb_lens_layer(ID3D11ShaderResourceView *w1r, ID3D11ShaderResourceView *w0r, ID3D11ShaderResourceView *w1o, ID3D11ShaderResourceView *w0o) {
     (void)w1r; (void)w0r; (void)w1o; (void)w0o; s_lr_fr = g_fr;
@@ -523,6 +524,7 @@ void fgb_present(ID3D11Resource *bb) {
     }
     s_present_n++;
 }
+void fgb_check_late_sr(void) {}
 int fgb_active(void) { return s_active; }
 void fgb_gpu_totals(double *interval_ms, unsigned *intervals, double *hud_ms, unsigned *huds) { *interval_ms = *hud_ms = 0; *intervals = *huds = 0; }
 void fgb_motion_cost(double *gpu_ms, unsigned *gpu_n, double *cpu_ms, unsigned *cpu_n) { *gpu_ms = *cpu_ms = 0; *gpu_n = *cpu_n = 0; }
@@ -909,7 +911,8 @@ int main(int argc, char **argv) {
     if(escort)air_flag[0]='3';
     int compressed = flight || escort || depth_off || (argc == 4 && !strcmp(argv[3], "--world-depth"));
     int menu = fsr_menu || (argc == 4 && !strcmp(argv[3], "--world-menu"));
-    int covered = argc == 4 && !strcmp(argv[3], "--world-overlay");
+    int fsr_overlay=argc==4 && !strcmp(argv[3],"--fsr-overlay");
+    int covered = fsr_overlay || (argc == 4 && !strcmp(argv[3], "--world-overlay"));
     int toggle=argc==4 && !strcmp(argv[3],"--world-toggle");
     int recovery=argc==4 && !strcmp(argv[3],"--loss");
     int unavailable=argc==4 && !strcmp(argv[3],"--no-restart");
@@ -918,14 +921,14 @@ int main(int argc, char **argv) {
     int world = failure_case || toggle || covered || menu || compressed || world_off || (argc == 4 && !strcmp(argv[3], "--world"));
     int staged=argc==4 && !strcmp(argv[3],"--staged");
     int restart = staged || (argc == 4 && !strcmp(argv[3], "--restart"));
-    int fsr = fsr_menu || (argc == 4 && !strcmp(argv[3], "--fsr"));
+    int fsr = fsr_overlay || fsr_menu || (argc == 4 && !strcmp(argv[3], "--fsr"));
     int multi = argc == 4 && !strcmp(argv[3], "--4x") ? 4 : argc == 4 && !strcmp(argv[3], "--3x") ? 3 : 0;
-    CHECK(argc == 3 || sr_only || restart || world || multi || fsr, "expected --world, --world-toggle, --world-sweep, --world-rotor, --world-escort, --world-overlay, --world-menu, --world-depth, --world-depth-off, --world-off, --fsr-menu, --sr-only, --restart, --fsr, --3x or --4x");
+    CHECK(argc == 3 || sr_only || restart || world || multi || fsr, "expected --world, --world-toggle, --world-sweep, --world-rotor, --world-escort, --world-overlay, --world-menu, --world-depth, --world-depth-off, --world-off, --fsr-menu, --fsr-overlay, --sr-only, --restart, --fsr, --3x or --4x");
     int expected = sr_only ? 1 : multi ? multi : 2;
     // Exercise the 4x saved setting on FSR, which only supports 2x.
     if(idle)fprintf(on,"%s\n%s\n0\nworldmotion sharpoff\n",argv[1],argv[2]);
     else
-    fprintf(on, "%s\n%s\n%d\ndlss%s\n", argv[1], argv[2], fsr ? 3 : expected - 1, fsr_menu ? " techfsr worldmotion sharpoff history" : fsr ? " techfsr" : world ? " worldmotion sharpoff history" : "");
+    fprintf(on, "%s\n%s\n%d\ndlss%s\n", argv[1], argv[2], fsr ? 3 : expected - 1, (fsr_overlay || fsr_menu) ? " techfsr worldmotion sharpoff history" : fsr ? " techfsr" : world ? " worldmotion sharpoff history" : "");
 #else
     (void)argc; (void)argv;
     fprintf(on, "helper64.exe\nstreamline\n1\ndlss fakeamd motioncap\n");   // fakeamd, motioncap: test words that must be kept on save
@@ -2158,6 +2161,9 @@ int main(int argc, char **argv) {
             }
         }
 #endif
+#ifdef TEST_LATE_NATIVE
+        if(fgb_frames()==200 && !fgb_active())Sleep(750);
+#endif
         HRESULT pr = IDXGISwapChain_Present(sc, 0, 0);
         CHECK(SUCCEEDED(pr), "Present 0x%08lx at frame %d", pr, g_fr);
         HRESULT rr = ID3D11Device_GetDeviceRemovedReason(dev);
@@ -2464,7 +2470,11 @@ int main(int argc, char **argv) {
     }
     if (world && RW == W) CHECK(fgb_sky_passes() > 0, "no sky dispatch");
     if (world) CHECK(fgb_fill_frames() > 0, "no motion repair dispatch");
+#ifdef TEST_LATE_NATIVE
+    CHECK(fsr_menu && fgb_filtered_frames()+1==(unsigned)frames,"expected one native frame");
+#else
     if (world) CHECK(fgb_filtered_frames() == (RW == W ? (unsigned)frames : 0), "World filter count %u", fgb_filtered_frames());
+#endif
     CHECK(!world || g_motion_mode == MOTION_WORLD, "World mode was not retained");
     CHECK(!g_fb_frames && fgb_frames() == (unsigned)(frames+(menu?60:0)), "frames dropped or fallback active");
     CHECK(g_fg + 1 == (unsigned)expected && fgb_sr_backend() == (fsr ? 2u : 1u), "unexpected backend or frame cap multiplier");
@@ -2502,20 +2512,24 @@ int main(int argc, char **argv) {
     if(menu && ph){
         char report[1024];
         int phase=0, resumed=0;
+#ifdef TEST_LATE_NATIVE
+        const unsigned expectedCount[]={1,99,60,150,150};
+#else
         const unsigned expectedCount[]={60,150,150};
+#endif
         while(fgets(report,sizeof report,hl)){
             if(strstr(report,"frame 360 begins FG 2x"))resumed=1;
             const char *p=strstr(report,"] presents ");
             if(!p)continue;
             unsigned count=0,shown=0;
-            CHECK(phase<3 && sscanf(p,"] presents %u, frames shown %u",&count,&shown)==2 &&
+            CHECK(phase<(int)_countof(expectedCount) && sscanf(p,"] presents %u, frames shown %u",&count,&shown)==2 &&
                 count==expectedCount[phase],"unexpected menu phase %d: %s",phase,report);
             CHECK(strstr(p,"bad status 0 ") && strstr(p,"tag failures 0, present failures 0"),"menu phase errors");
-            CHECK(phase==1 ? shown>=count*1.95 : shown==count,"menu phase %d shown %u",phase,shown);
+            CHECK((phase&1) ? shown>=count*1.95 : shown==count,"menu phase %d shown %u",phase,shown);
             printf("  menu phase %d: %u real, %u shown\n",phase,count,shown);
             phase++;
         }
-        CHECK(phase==3 && resumed,"missing FG suspend/resume phase");
+        CHECK(phase==(int)_countof(expectedCount) && resumed,"missing FG suspend/resume phase");
     }
     if (restart && ph) {
         char tail[1024];

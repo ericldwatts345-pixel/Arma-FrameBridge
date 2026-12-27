@@ -10,7 +10,7 @@ static struct {
 
 static int sky_init(void) {
     if(sky.failed || sky.write[1])return !sky.failed;
-    D3D11_TEXTURE2D_DESC d={g_w,g_h,1,1,DXGI_FORMAT_R8_UNORM,{1,0},D3D11_USAGE_DEFAULT,
+    D3D11_TEXTURE2D_DESC d={g_w,g_h,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},D3D11_USAGE_DEFAULT,
         D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_UNORDERED_ACCESS,0,0};
     for(int i=0;i<2;i++){
         ID3D11Texture2D *t=NULL;

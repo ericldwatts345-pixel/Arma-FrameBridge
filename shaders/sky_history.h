@@ -5,17 +5,17 @@
 // before DLAA's dark silhouette falls outside a 3x3 neighborhood bound.
 // k.w = 2 seeds a new history. k.w = 3 continues a consecutive pair.
 #define SKY_HISTORY_HLSL \
-    "Texture2D<float> rasterDepth:register(t4), lastCover:register(t5);\n" \
-    "RWTexture2D<unorm float> nextCover:register(u1);\n" \
+    "Texture2D<float> rasterDepth:register(t4);Texture2D<float4> lastCover:register(t5);\n" \
+    "RWTexture2D<unorm float4> nextCover:register(u1);\n" \
     "cbuffer SkyCamera:register(b1){row_major float4x4 view,meta;float2 dims,jit;}\n" \
-    "float3 revealed(int2 p,int2 m,float2 mv,float3 result,float3 target,float3 span){\n" \
+    "float3 revealed(int2 p,int2 m,float2 mv,float3 result,float3 target,float3 span,out float nextAge){nextAge=0;\n" \
     "  if(k.w<2)return result;\n" \
     "  bool clear=rasterDepth[p]>=(meta[1].y>=.995?meta[1].y:1)-2./16777215. && weapon[p].a<=0;\n" \
     "  float2 q=p+.5+mv+meta[0].xy-jit;\n" \
     "  float age=0;\n" \
     "  if(clear && k.w>=3 && meta[0].z>0 && all(q>=0) && all(q<dims))\n" \
-    "    age=lastCover[int2(q)];\n" \
-    "  nextCover[p]=clear?max(0.,age-16./255.):1;\n" \
+    "    age=lastCover[int2(q)].r;\n" \
+    "  nextAge=clear?max(0.,age-16./255.):1;\n" \
     "  if(age<=0)return result;\n" \
     "  // Dark night-vision grain is usually several code values wide.\n" \
     "  // Ignore real edges, textured sky, and mixed 3x3 coverage.\n" \
@@ -34,5 +34,5 @@
     "  return lerp(result,target,flat*unsupported*smoothstep(0,.6,age));\n" \
     "}\n"
 
-// Two R8 surfaces (7.03 MiB total at 1440p). Lazy allocation; the normal
+// Two RGBA8 surfaces (28.13 MiB total at 1440p). Lazy allocation; the normal
 // spatial filter remains usable if the device cannot supply the views.

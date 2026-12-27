@@ -20,7 +20,13 @@ static void overlay_vote(OverlayPolicy *s,unsigned n,const unsigned *v){
     if(s->observed && (int)(n-s->stamp)<=0)return;
     if(!s->observed || n-s->stamp>3)s->score=s->miss=s->active=0;
     s->observed=1;s->stamp=n;s->coverage=v[0];s->center=v[2];s->changed=v[1];
-    if(v[0]>=210 && v[1]>=154 && v[2]>=51 && v[3]>=40 && v[4]>=40 && v[5]>=40 && v[6]>=40){
+    // In a vehicle the cabin can be almost entirely opaque while the
+    // windows still show the world. Require stronger color evidence
+    // when there are holes in the middle. Use separate release levels
+    // so a few samples crossing the threshold cannot toggle FG.
+    unsigned center=s->active?56:60;
+    unsigned changed=v[2]>=center?(s->active?136:154):(s->active?168:184);
+    if(v[0]>=210 && v[1]>=changed && v[2]>=51 && v[3]>=40 && v[4]>=40 && v[5]>=40 && v[6]>=40){
         if(s->score<2)s->score++;
         s->miss=0;
         if(s->score==2)s->active=1;

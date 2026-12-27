@@ -250,14 +250,16 @@ static int gl_blend(ID3D11DeviceContext *c, WmSaved *s) {
 static int gl_begin(ID3D11DeviceContext *c, WmSaved *s, int which) {
     if (!g_gl_now) return 0;
     if (which) g_gl_now = 0;
-    if (g_gl_frame != g_frame) {   // the frame's first: both cleared (no gun: depth 1)
+    if (g_gl_frame != g_frame) {   // Clear only the targets used by this frame.
+        g_gl_shared=g_motion_mode==MOTION_WORLD && g_lm_frame!=g_frame && fgb_share_near_replay();
         static const FLOAT zero[4] = {0};
-        for (int i = 0; i < 2; i++) {
+        for (int i = 0; i < (g_gl_shared?1:2); i++) {
             ID3D11DeviceContext_ClearRenderTargetView(c, gun[i].rtv, zero);
             ID3D11DeviceContext_ClearDepthStencilView(c, gun[i].dsv, D3D11_CLEAR_DEPTH | D3D11_CLEAR_STENCIL, 1.0f, 0);
         }
         g_gl_frame = g_frame;
     }
+    if(which && g_gl_shared)return 0;
     s->nci = _countof(s->ci);
     ID3D11DeviceContext_OMGetRenderTargets(c, 8, s->rtv, &s->dsv);
     ID3D11DeviceContext_PSGetShader(c, &s->ps, s->ci, &s->nci);

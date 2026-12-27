@@ -15,7 +15,7 @@
 
 // Stored as independent columns, not a claim that a particular pixel changed.
 enum { WORLD_RESET=1, WORLD_HAND_PASS=2, WORLD_SKY_PASS=4, WORLD_FG_COMPARE=8, WORLD_NO_DEPTH=16,
-       WORLD_COVERED=32, WORLD_NO_SCENE=64, WORLD_RIDER=128, WORLD_SWEEP=256 };
+       WORLD_COVERED=32, WORLD_NO_SCENE=64, WORLD_RIDER=128, WORLD_SWEEP=256, WORLD_INTERIOR_VIEW=512 };
 
 typedef struct { float lo,hi; } WorldRange;
 typedef struct { WorldRange options[4]; unsigned counts[4],total; } RangeVotes;

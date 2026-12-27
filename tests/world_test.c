@@ -243,6 +243,33 @@ static void invalid_depth_test(void) {
     ID3D11Texture2D_Release(read);
     puts("Menu and missing-depth textures cleared");
 }
+// Read what the actual camera entry point uploads. Supplying zoom flags to
+// the shader by hand misses a CPU-side invalidation of an otherwise good pair.
+static void clip_pair_test(ID3D11Texture2D *depth){
+    ID3D11Buffer *copy=NULL;
+    D3D11_BUFFER_DESC d={sizeof frame,D3D11_USAGE_STAGING,0,D3D11_CPU_ACCESS_READ,0,0};
+    OK(ID3D11Device_CreateBuffer(g_dev,&d,NULL,&copy));
+    float view[16]={1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,1,0};
+    // Clip levels from the walking-camera sequence. Include a false change
+    // (unchanged projection), a large cut and a missing intervening frame.
+    const float nearPlane[]={.07f,.218217f,.250748f,.284914f,.284914f,.358f,.398f,.447f};
+    const int valid[]={0,0,1,1,1,0,1,0},zoom[]={0,0,1,1,0,0,1,0};
+    for(int i=0;i<(int)_countof(nearPlane);i++){
+        g_n+=i==5?2:1;g_reset_next=i==0;last_scene_tick.QuadPart=0;
+        fgb_set_eye_near(nearPlane[i]);
+        view[11]=-(i==7?nearPlane[6]:nearPlane[i]);
+        CHECK(fgb_make_vectors(RES(depth),view));
+        CHECK(prior_valid==valid[i] && !!g_reset_next==(i==0 || i==1 || i==7));
+        ID3D11DeviceContext_CopyResource(g_ctx,RES(copy),RES(g_cb));
+        D3D11_MAPPED_SUBRESOURCE mapped;
+        OK(ID3D11DeviceContext_Map(g_ctx,RES(copy),0,D3D11_MAP_READ,0,&mapped));
+        const float *cb=mapped.pData;
+        CHECK(cb[18]==valid[i] && cb[19]==zoom[i]);
+        ID3D11DeviceContext_Unmap(g_ctx,RES(copy),0);
+    }
+    ID3D11Buffer_Release(copy);
+    puts("Camera clip continuity, reset, inconsistent matrix, frame gap and uploaded flags passed");
+}
 // Go through the actual two-frame camera entry point and the production
 // state save/restore. Running the two shaders directly can hide a stale
 // compute-shader binding or a broken depth-buffer swap.
@@ -294,6 +321,7 @@ static void camera_entry_test(void) {
             }
             if(f==1) CHECK(hand.frame==g_n && hits>.975f*count && count>28000);
         }
+        if(format==1)clip_pair_test(depth);
         ID3D11Texture2D_Release(depth);
     }
     // The same dimensions with a different format must not reuse stale
@@ -369,9 +397,10 @@ static void depth_resample_test(UINT w,UINT h,UINT rw,UINT rh){
 #include "sequences_test.h"
 #include "frame_path_test.h"
 #include "thin_lines_test.h"
+#include "interior_test.h"
 int main(void){
 #ifdef TEST_WIRE
-    init();init_recovery();thin_lines_test();return 0;
+    init();init_recovery();thin_lines_test();broken_lines_test();return 0;
 #endif
 #ifdef OM_PROFILE
     init();profile_classifier();return 0;
@@ -379,8 +408,10 @@ int main(void){
 #ifdef GLASS_PROFILE
     init();glass_test();return 0;
 #endif
-    init();shape_test();init_recovery();sky_test();phase_test();thin_lines_test();records_test();
-    test_coverage_policy();local_test();contact_test();separation_test();crossing_test();distant_test();zoom_test();cabin_test();rotor_test();carried_test();sequence_tests();
+    init();interior_test();shape_test();init_recovery();interior_light_test();
+    sky_test();phase_test();thin_lines_test();broken_lines_test();records_test();
+    test_coverage_policy();local_test();clipped_sweep_test();contact_test();separation_test();crossing_test();solid_blade_test();
+    distant_test();zoom_test();walking_reveal_test();cabin_test();rotor_test();carried_test();sequence_tests();
 #ifdef WORLD_EMBEDDED
     ProgramCounts fixed=fgb_program_counts();
     CHECK(fixed.hits>=9 && !fixed.misses);

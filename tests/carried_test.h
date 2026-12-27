@@ -71,7 +71,7 @@ static void carried_test(void){
     OK(ID3D11Device_CreateShaderResourceView(g_dev,RES(color),NULL,&rgb));
     static float background[N];
     unsigned filled=0,bad=0;
-    for(int pass=0;pass<12;pass++){
+    for(int pass=0;pass<16;pass++){
         float yaw=pass==5?.21f*W:2.25f;
         float translate=pass==5?.1f:5.f;
         float move=yaw+.11f*translate*W*.5f;
@@ -95,6 +95,12 @@ static void carried_test(void){
                 // A single matching raw witness along the center row, with no
                 // supporting pixels to its sides, must never become two votes.
                 if(pass==10 && wall && !gap && (x>W/3+9 || y!=H/2))zhere=.43f;
+                // A seam just outside the mask, a real depth cut, and
+                // a second plausible world match with and without support
+                // from the previous cabin color.
+                if(wall && !gap && pass==12)zhere=.915f;
+                if(wall && !gap && pass==13)zhere=.959f;
+                if(pass>=14 && abs(x-W/3-4-(int)roundf(move))<=6)zhere=.89f;
                 background[i]=.011f+.988f*zhere;
                 layer[4*i+3]=gap?2:0;
                 if(pass==9 && gap)zhere=.007f;
@@ -103,6 +109,7 @@ static void carried_test(void){
                 vel[2*i]=gap?(pass==3?-31.f:move):wall && pass!=1?local:yaw+.5f*W*translate*(1-zhere);
                 vel[2*i+1]=0;
                 memset(rawColor+4*i,wall?45:188,4);
+                if(pass==15 && (t&1) && wall)memset(rawColor+4*i,171,4);
                 if(pass==7 && !gap)vel[2*i]=move;
                 if(pass==8 && gap)vel[2*i]=local;
                 if(pass==9 && gap)vel[2*i]=0;
@@ -132,7 +139,7 @@ static void carried_test(void){
             if(t==3 && pass==7)carried_log(1,0,9*H);
             for(int y=H/5;y<4*H/5;y++)for(int x=W/3+offset;x<W/3+offset+9;x++){
                 int i=y*W+x;
-                if((pass==0 || pass==9) && t){
+                if((pass==0 || pass==9 || pass==12 || pass==14) && t){
                     float err=fabsf(vel[2*i]-local);
                     sample++;wrong+=err>.8f;
                     if(err>worst)worst=err;

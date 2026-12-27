@@ -113,7 +113,7 @@ jobs:
       # A manual run on the approved revision validates the ZIP without publishing or attesting.
       - name: Assemble and verify the authorized package
         id: package
-        if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.tag_name == 'v1.0')) && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
+        if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.tag_name == 'v1.1')) && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
         shell: pwsh
         env:
           VENDOR_URL: ${{ secrets.WORLD24_VENDOR_URL }}
@@ -121,7 +121,7 @@ jobs:
           if ($env:VENDOR_URL -notmatch '^https://') { throw "Missing approved HTTPS archive" }
           $vendor = "$env:RUNNER_TEMP\vendor.zip"
           Invoke-WebRequest $env:VENDOR_URL -OutFile $vendor
-          $file = 'build/Arma3-World-24-Full.zip'
+          $file = 'build/Arma-FrameBridge-v1.1.zip'
           python -B tools/package.py build $file --runtime $vendor
           if ($LASTEXITCODE) { throw "Assembly failed" }
           python -B tools/package.py verify $file
@@ -135,14 +135,14 @@ jobs:
         if: ${{ steps.package.outcome == 'success' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: verified-world-24
-          path: build/Arma3-World-24-Full.zip
+          name: verified-framebridge-v1.1
+          path: build/Arma-FrameBridge-v1.1.zip
           if-no-files-found: error
           retention-days: 1
 
   attest:
     needs: build
-    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.tag_name == 'v1.0')) && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
+    if: ${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'release' && github.event.release.tag_name == 'v1.1')) && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:
@@ -157,22 +157,22 @@ jobs:
         run: throw "Provenance is required. Verify repository eligibility before publishing."
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-world-24
+          name: verified-framebridge-v1.1
       - name: Require the exact package tested by the read-only build
         shell: pwsh
         env:
           EXPECTED: ${{ needs.build.outputs.package_sha }}
         run: |
-          $file = 'Arma3-World-24-Full.zip'
+          $file = 'Arma-FrameBridge-v1.1.zip'
           if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:EXPECTED) { throw "Package mismatch" }
       - name: Attest the verified ZIP
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: Arma3-World-24-Full.zip
+          subject-path: Arma-FrameBridge-v1.1.zip
 
   attach:
     needs: [build, attest]
-    if: ${{ github.event_name == 'release' && github.event.release.tag_name == 'v1.0' && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
+    if: ${{ github.event_name == 'release' && github.event.release.tag_name == 'v1.1' && vars.WORLD24_DISTRIBUTION_APPROVED == 'true' && vars.WORLD24_APPROVED_COMMIT == github.sha }}
     runs-on: windows-2025
     timeout-minutes: 10
     permissions:
@@ -180,16 +180,16 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: verified-world-24
+          name: verified-framebridge-v1.1
       - name: Require the exact package tested by the read-only build
         shell: pwsh
         env:
           EXPECTED: ${{ needs.build.outputs.package_sha }}
         run: |
-          $file = 'Arma3-World-24-Full.zip'
+          $file = 'Arma-FrameBridge-v1.1.zip'
           if ((Get-FileHash $file -Algorithm SHA256).Hash -ne $env:EXPECTED) { throw "Package mismatch" }
       - name: Attach once without replacing any asset
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload v1.0 Arma3-World-24-Full.zip --repo $env:GITHUB_REPOSITORY
+        run: gh release upload v1.1 Arma-FrameBridge-v1.1.zip --repo $env:GITHUB_REPOSITORY

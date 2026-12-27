@@ -33,6 +33,44 @@ static void STDMETHODCALLTYPE mock_flush(ID3D11DeviceContext *c){(void)c;flushes
 static HRESULT STDMETHODCALLTYPE removed(ID3D11Device *d){(void)d;return device_rc;}
 static ID3D11FenceVtbl counter_functions={.GetCompletedValue=read_value};
 static ID3D11Fence sensor={&counter_functions};
+static UINT64 STDMETHODCALLTYPE late_counter(ID3D11Fence *f){
+    if(f==g_fence)return 2ull*g_n+1;
+    return f==g_fsr?counter:g_n;
+}
+static int late_test(void){
+    ID3D11DeviceVtbl dev_ops={.GetDeviceRemovedReason=removed};
+    ID3D11Device device={&dev_ops};
+    ID3D11FenceVtbl ops={.GetCompletedValue=late_counter};
+    ID3D11Fence game={&ops},sr={&ops},display={&ops};
+    FgbShared *saved=g_sh;
+    FgbExtended map={0};g_sh=&map.base;
+    g_dev=&device;g_fence=&game;g_fsr=&sr;g_fdone=&display;
+    g_w=g_rw=2560;g_h=g_rh=1440;
+    g_live=0;g_hud_done=1;
+    submitted_sr=g_n=g_sh->frames=g_sh->done=129712;
+    g_sh->sr_frames=g_n+1;
+    g_sh->sr_backend=g_sh->fg_backend=2;
+    g_sh->helper_caps=FGB_CAP_SNAPSHOT|FGB_CAP_HUD_POST;
+    __atomic_store_n(&waits_closed,0,__ATOMIC_RELEASE);
+    CHECK(!late_sr_eligible());
+    g_sh->helper_caps|=FGB_CAP_LATE_NATIVE;
+    CHECK(late_sr_eligible());
+    g_rw=1280;CHECK(!late_sr_eligible());g_rw=g_w;
+    g_sh->error=1;CHECK(!late_sr_eligible());g_sh->error=0;
+    close_waits();CHECK(!late_sr_eligible());
+    __atomic_store_n(&waits_closed,0,__ATOMIC_RELEASE);
+    counter=g_sh->sr_done=g_n+1;late_sr_pending=1;
+    fgb_check_late_sr();
+    CHECK(g_live && !late_sr_pending && g_reset_next && ui_incomplete_n==g_n);
+    CHECK(map.frame[g_n%4].failed==FGB_LATE_NATIVE && !waits);
+    g_live=0;counter=g_n;late_sr_pending=1;
+    fgb_check_late_sr();
+    CHECK(!g_live && !late_sr_pending && !waits);
+    CHECK(WaitForSingleObject(g_helper,1000)==WAIT_OBJECT_0);
+    g_dev=NULL;g_fence=g_fsr=g_fdone=NULL;g_sh=saved;g_n=g_hud_done=0;g_live=1;
+    puts("Late SR: native resume, incompatible peer, scaled input, error, closed waits and incomplete GPU passed");
+    return 0;
+}
 static int failure_test(void){
     ID3D11DeviceContext4Vtbl ops={.Signal=mock_signal,.Wait=mock_wait};
     ID3D11DeviceContext4 queue={&ops};
@@ -143,6 +181,7 @@ int main(int argc, char **argv) {
     CHECK(delayed && pace_previous(41) && shared.done == 41);
     CHECK(WaitForSingleObject(delayed, 1000) == WAIT_OBJECT_0);
     CloseHandle(delayed);
+    CHECK(!late_test());
     CHECK(retire_helper(0) && !clean_exit);
     FGB_CLOSE(g_ack);
     shared.done = shared.frames = 0;

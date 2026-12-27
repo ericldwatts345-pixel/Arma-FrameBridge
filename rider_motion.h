@@ -134,6 +134,12 @@ static ID3D11ShaderResourceView *rider_labels(void){
 static void rider_frame(UINT rw,UINT rh){
     int continuous=rider.active && rider.frame+1==g_n;
     rider.active=0;
+    if(cabin_camera() && cabin_pose()){
+        // The foreground has a registered pose. Keep the original terrain
+        // and object vectors through windows, without a second near fit.
+        rider.valid=rider.colorReady=rotor.valid=0;
+        return;
+    }
     if(!g_world_filter || rw!=g_w || rh!=g_h || !prior_valid || !prior_depth_srv || !g_mvobj_srv ||
        !g_mv_uav || !g_dcopy_srv || !g_scene_srv || !g_cb || !scene_depth_view() || !rider_init()){
         rider.valid=rider.colorReady=0;

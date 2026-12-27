@@ -171,6 +171,7 @@ static int prepare_replacement(uint32_t f,unsigned tech,int covered){
     frame_ui=NULL;frame_coverage=NULL;projection_clean=0;
     g_waited=g_hud_done=g_hud_post=0;
     g_have_prev=prior_seeded=prior_valid=gun_history_valid=compose.valid=sky.valid=0;
+    cabin.valid=cabin.queued=cabin.relative=cabin.enter=0;cabin.streak=0;
     g_mv_frame=~0u;
     __atomic_store_n(&g_sh->frames, f, __ATOMIC_RELEASE);
     g_reset_next = 1;   // no DLSS / FSR history across the switch
@@ -277,6 +278,8 @@ static void release_session(void){
     tq_close();
     pack_history=NULL;g_sr_last=NULL;frame_ui=NULL;frame_coverage=NULL;
     early_rgb=early_z=NULL;
+    sight_release();
+    cabin_release();
     memset(g_gl_in,0,sizeof g_gl_in);
     memset(g_lr_in,0,sizeof g_lr_in);
     for(unsigned i=0;i<_countof(g_tq);i++)
@@ -324,6 +327,7 @@ static void release_session(void){
 }
 static int retirement_pending;
 void fgb_stop(void){
+    late_sr_pending=0;
     retirement_pending=1;
     if(!cancel_switch())return;
     close_waits();

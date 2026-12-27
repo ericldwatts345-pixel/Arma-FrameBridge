@@ -1,4 +1,4 @@
-"""Build and verify a local World 24 test ZIP. No download or publication."""
+"""Assemble and verify the Arma FrameBridge ZIP from local files."""
 import argparse
 import hashlib
 import json

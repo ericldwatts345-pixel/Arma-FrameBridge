@@ -1,7 +1,7 @@
 ---
 name: Rendering or startup problem
-about: Describe a repeatable World build issue
-title: "[World] "
+about: Describe a repeatable Arma FrameBridge issue
+title: "[FrameBridge] "
 ---
 
 ## Setup

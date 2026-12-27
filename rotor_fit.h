@@ -1,5 +1,23 @@
 #pragma once
 
+#define ANGULAR_FLOW_HLSL \
+    "// Distinguish an actual turning surface from a translating card or\n" \
+    "// a single bad vector. In a locally smooth rotation, opposite samples\n" \
+    "// predict the center motion and have a measurable transverse gradient.\n" \
+    "bool angularFlow(Texture2D<float2> flow,int2 p,float2 v,float width){\n" \
+    " int r=max(2,int(round(.0035*width)));\n" \
+    " float tol=max(.45,.038*length(v));\n" \
+    " [loop]for(int i=0;i<4;i++){\n" \
+    "  int2 d=int2(i==1?0:1,i==0?0:i==3?-1:1)*r;\n" \
+    "  float2 a=flow[p-d]-v,b=flow[p+d]-v;\n" \
+    "  float2 change=.5*(b-a);\n" \
+    "  float across=abs(dot(change,float2(-d.y,d.x)))/dot(float2(d),float2(d));\n" \
+    "  if(across>.024 && across<2.8 && length(change)<.32*length(v) &&\n" \
+    "     length(a+b)<min(tol,.52*length(change)+.08))return true;\n" \
+    " }\n" \
+    " return false;\n" \
+    "}\n"
+
 #define BEHIND_HLSL \
     "// Solve the depth of a static background along this pixel's ray from a\n" \
     "// measured previous depth. The rotation projects infinity. For a finite\n" \
@@ -81,17 +99,36 @@
     "float errorAt(float3 plane,float3 samplePoint){\n" \
     "    return abs(dot(plane,float3(samplePoint.xy,1))-abs(samplePoint.z));\n" \
     "}\n" \
+    "// The fitted plane describes a blurred disc. A solid rotor can have\n" \
+    "// strongly nonplanar roots and partially overlap the previous stroke.\n" \
+    "// Vote on the existing 64x32 grid before doing any local reassignment.\n" \
+    "// Require rotational flow, clear sky, and a real subject at the motion-\n" \
+    "// compensated point. A camera turn or translating card is insufficient.\n" \
+    "groupshared uint tested,curved,matched,openSky;\n" \
+    "uint4 bladeProbe(int2 p,float z){\n" \
+    " if(z>=.9999998)return uint4(0,0,0,1);\n" \
+    " if(z<=.83 || z>=.992 || abs(clipDepth(raster[p],meta[1].xy)-z)>.000005)return 0;\n" \
+    " float3 rgb=scene[p].rgb;\n" \
+    " if(max(rgb.r,max(rgb.g,rgb.b))>.42)return 0;\n" \
+    " float2 n=uv(p),v=engine[p];\n" \
+    " float4 s=mul(rp,float4(n,z,1));\n" \
+    " if(s.w<.5 || s.w>2 || length(v-motion(n,s))<max(4.,.008*size.x))return 0;\n" \
+    " float2 q=at(p,v);\n" \
+    " if(!inside(q))return 0;\n" \
+    " bool good=abs(lastZ(int2(q))-z)<.30*(1-z) && l1(previous[int2(q)].rgb-rgb)<.12;\n" \
+    " return uint4(1,angularFlow(engine,p,v,size.x),good,0);\n" \
+    "}\n" \
     "[numthreads(256,1,1)] void fitRotor(uint lane:SV_GroupIndex){\n" \
-    "    uint arrivals=0,repeats=0;uint3 votes=0;\n" \
+    "    uint arrivals=0,repeats=0;uint3 votes=0;uint4 solid=0;\n" \
     "    float shift=meta[2].x*length(float3(rp[0].z,rp[1].z*size.y/size.x,rp[3].z));\n" \
-    "    if(!lane){probed=carried=stationary=0;}\n" \
+    "    if(!lane){probed=carried=stationary=tested=curved=matched=openSky=0;}\n" \
     "    if(!lane){total=0;ranked=0;support=0;cycles=0;coverage=0;fit=0;proposals[uint2(0,32)]=0;}\n" \
     "    GroupMemoryBarrierWithGroupSync();\n" \
     "    [loop]for(uint i=lane;i<2048;i+=256){\n" \
     "        uint2 tile=uint2(i&63,i>>6);\n" \
     "        int2 p=pilot(tile);\n" \
     "        float z=depth[p];\n" \
-    "        if(shift>.14)votes+=cabinProbe(p,z);\n" \
+    "        if(shift>.14)votes+=cabinProbe(p,z);else if(shift<.06 && meta[0].w<=0 && meta[2].x<.25)solid+=bladeProbe(p,z);\n" \
     "        float4 last=rotorModel[tile];\n" \
     "        bool arrival=false;\n" \
     "        if(z>.79 && z<.992 && layer(z) && abs(clipDepth(raster[p],meta[1].xy)-z)<.000005){\n" \
@@ -111,6 +148,10 @@
     "    // A stable compacted order matters. Atomic append order can change\n" \
     "    // which triples are tried even when every input is identical.\n" \
     "    starts[lane]=countbits(arrivals);\n" \
+    "    if(solid.x || solid.w){\n" \
+    "        InterlockedAdd(tested,solid.x);InterlockedAdd(curved,solid.y);\n" \
+    "        InterlockedAdd(matched,solid.z);InterlockedAdd(openSky,solid.w);\n" \
+    "    }\n" \
     "    if(votes.x){\n" \
     "        InterlockedAdd(probed,votes.x);InterlockedAdd(carried,votes.y);InterlockedAdd(stationary,votes.z);\n" \
     "    }\n" \
@@ -118,6 +159,8 @@
     "    if(!lane){\n" \
     "        bool vehicle=probed>=64 && (meta[0].w>0 ? carried*5>=probed*3 && stationary*4<probed : carried*20>=probed*13 && stationary*3<carried*2);\n" \
     "        proposals[uint2(1,32)]=float4(vehicle?1:0,probed,carried,stationary);\n" \
+    "        bool blades=openSky>=96 && tested>=24 && curved>=10 && curved*5>=tested && matched*2>=tested;\n" \
+    "        proposals[uint2(2,32)]=float4(blades?1:0,tested,curved,matched);\n" \
     "        uint base=0;\n" \
     "        [loop]for(uint j=0;j<256;j++){\n" \
     "            uint count=starts[j];starts[j]=base;base+=count;\n" \

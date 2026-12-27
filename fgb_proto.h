@@ -101,6 +101,11 @@ typedef struct {
 #define FGB_CAP_NV_QUERIED 2048u
 #define FGB_CAP_NV_SR 4096u
 #define FGB_CAP_NV_FG 8192u
+// After acquiring sr_done the game may mark a late native frame before
+// releasing frames. The present thread consumes this only after BOTH
+// releases. The SR thread never touches failed again after sr_done.
+#define FGB_CAP_LATE_NATIVE 16384u
+#define FGB_LATE_NATIVE 2u
 // Both vendors accept a shown-frame interval. Auto is off during
 // suspension. Keep the original real-frame target for a fixed limit.
 static inline uint32_t fgb_paused_limit(uint32_t limit,uint32_t fg,int automatic){

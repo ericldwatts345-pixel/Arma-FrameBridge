@@ -133,12 +133,17 @@ static int discontinuity;
 static WorldRange world_range={0,1}, previous_range={0,1};
 static uint32_t verified_near=~0u;
 static float eye_near=.07f,prior_eye_near=.07f;
+static void cabin_poll(void);
+static int cabin_camera(void);
+static ID3D11ShaderResourceView *cabin_fit(void);
+static ID3D11ShaderResourceView *cabin_pose(void);
 void fgb_set_eye_near(float value){
+    cabin_poll();
     verified_near=value>0 && isfinite(value)?g_n:~0u;
     eye_near=value>0 && isfinite(value)?value:1.f;
     // Reject a discontinuous clip step immediately. Check smaller changes
     // against both real camera matrices once the transform is available.
-    if(g_world_filter && g_have_prev && clip_jump(eye_near,prior_eye_near))g_reset_next=1;
+    if(g_world_filter && g_have_prev && !cabin_camera() && clip_jump(eye_near,prior_eye_near))g_reset_next=1;
 }
 void fgb_set_world_range(float lo,float hi){world_range=(WorldRange){lo,hi};}
 #include "foreground_motion.h"
@@ -682,12 +687,12 @@ int fgb_make_vectors(ID3D11Resource *depth, const float vp[16]) {
     float jump=view_jump(reproj);
     discontinuity=g_world_filter && g_have_prev && history_break(jump,gap);
     int zoom=0;
-    if(g_world_filter && g_have_prev && fabsf(prior_eye_near/eye_near-1.f)>=.06f){
-        // Discard the local surface guesses during a zoom. The geometric
-        // depth and camera motion remain valid for DLAA and interpolation.
-        zoom=reuse && prior_depth_srv;
-        reuse=0;
-        if(!clip_continuous(reproj,eye_near,prior_eye_near,jump))g_reset_next=1;
+    if(g_world_filter && g_have_prev && !cabin_camera() && fabsf(prior_eye_near/eye_near-1.f)>=.06f){
+        // Keep the actual depth pair for a proven continuous clip adjustment.
+        // layer() rejects same-lens guesses. The projection-aware paths need
+        // both the previous depth flag and the clip-change flag together.
+        if(clip_continuous(reproj,eye_near,prior_eye_near,jump))zoom=1;
+        else {reuse=0;g_reset_next=1;}
     }
     if(discontinuity){
         static unsigned breaks;
@@ -704,14 +709,17 @@ int fgb_make_vectors(ID3D11Resource *depth, const float vp[16]) {
     c[20]=world_range.lo; c[21]=world_range.hi;
     c[22]=previous_range.lo; c[23]=previous_range.hi;
     c[24]=eye_near; c[25]=prior_eye_near; c[26]=prior_eye_near/eye_near;
+    c[28]=(float)hypot(hypot(cur[0],cur[1]),cur[2]);
+    c[29]=(float)hypot(hypot(prev[0],prev[1]),prev[2]);
+    c[31]=(float)cabin_camera();
     prior_eye_near=eye_near;
     previous_range=world_range;
-    c[16]=prior_jx; c[17]=prior_jy; c[18]=reuse && prior_depth_srv;
+    c[16]=prior_jx; c[17]=prior_jy;
     prior_jx=jx; prior_jy=jy;
     prior_seeded=native_world && prior_depth_srv;
     prior_valid=prior_seeded && reuse && !g_reset_next && !discontinuity;
-    if(!prior_valid)c[18]=0;
-    c[19]=zoom && prior_valid && !g_reset_next;
+    c[18]=(float)prior_valid;
+    c[19]=(float)(zoom && prior_valid);
     c[32] = (float)rw; c[33] = (float)rh; c[34] = jx; c[35] = jy;
     ID3D11DeviceContext_Unmap(g_ctx, (ID3D11Resource *)g_cb, 0);
     // the game's compute bindings in the slots we use, put back afterwards
@@ -724,7 +732,7 @@ int fgb_make_vectors(ID3D11Resource *depth, const float vp[16]) {
     ID3D11UnorderedAccessView *uav[2] = {g_d32_uav, g_mv_uav};
     // hand_estimate runs a separate compute dispatch. Bind the camera
     // shader *after* that pass, even if it skipped this frame.
-    ID3D11ShaderResourceView *inputs[3]={g_dcopy_srv,prior_depth_srv,reuse ? hand_estimate(rw,rh) : NULL};
+    ID3D11ShaderResourceView *inputs[3]={g_dcopy_srv,prior_depth_srv,reuse && !cabin_camera() ? hand_estimate(rw,rh) : NULL};
     ID3D11DeviceContext_CSSetShader(g_ctx, g_cs, NULL, 0);
     ID3D11DeviceContext_CSSetShaderResources(g_ctx, 0, 3, inputs);
     ID3D11DeviceContext_CSSetUnorderedAccessViews(g_ctx, 0, 2, uav, NULL);
@@ -762,8 +770,47 @@ novec:;
 
 #include "renderer/foreground.inl"
 #include "rider_motion.h"
+#include "renderer/cabin.inl"
 #include "overlay_guard.h"
 
+// After a native SR timeout leave shared inputs untouched until Present.
+// A stalled game can take seconds to reach that boundary. Do not add a
+// second blocking wait, enqueue an unacknowledged dependency, or restart
+// a dead helper. Only rejoin the same, fully retired SR transaction.
+static int late_sr_eligible(void){
+    unsigned required=FGB_CAP_LATE_NATIVE|FGB_CAP_SNAPSHOT|FGB_CAP_HUD_POST;
+    return g_sh && (g_sh->helper_caps&required)==required &&
+        g_sh->sr_backend==2 && g_sh->fg_backend==2 &&
+        g_rw==g_w && g_rh==g_h && g_hud_done && submitted_sr==g_n &&
+        !g_sh->error && !__atomic_load_n(&waits_closed,__ATOMIC_ACQUIRE) &&
+        WaitForSingleObject(g_helper,0)==WAIT_TIMEOUT &&
+        __atomic_load_n(&g_sh->frames,__ATOMIC_ACQUIRE)==g_n &&
+        __atomic_load_n(&g_sh->sr_frames,__ATOMIC_ACQUIRE)==g_n+1;
+}
+static void sr_status(const char *reason){
+    g_log("frame bridge: %s frame %u, CPU display %u/%u SR %u/%u, GPU game %llu SR %llu display %llu, error %u",
+        reason,g_n,g_sh->done,g_sh->frames,g_sh->sr_done,g_sh->sr_frames,
+        (unsigned long long)completion(g_fence),(unsigned long long)completion(g_fsr),
+        (unsigned long long)completion(g_fdone),g_sh->error);
+}
+void fgb_check_late_sr(void){
+    if(!late_sr_pending)return;
+    late_sr_pending=0;
+    if(late_sr_eligible() && __atomic_load_n(&g_sh->sr_done,__ATOMIC_ACQUIRE)==g_n+1 &&
+       __atomic_load_n(&g_sh->done,__ATOMIC_ACQUIRE)==g_n &&
+       completion(g_fsr)==g_n+1 && completion(g_fdone)==g_n &&
+       completion(g_fence)==2ull*g_n+1 && SUCCEEDED(ID3D11Device_GetDeviceRemovedReason(g_dev))){
+        ((FgbExtended*)g_sh)->frame[g_n%4].failed=FGB_LATE_NATIVE;
+        ui_incomplete_n=g_n; // forward the complete native back buffer
+        g_have_prev=prior_seeded=prior_valid=gun_history_valid=sky.valid=0;
+        g_reset_next=1;
+        g_live=1;
+        sr_status("late SR retired, resuming after native");
+    }else{
+        sr_status("late SR still unavailable, switching to fallback at");
+        if(WaitForSingleObject(g_helper,0)==WAIT_TIMEOUT)TerminateProcess(g_helper,1);
+    }
+}
 static void fgb_hudless_(ID3D11Resource *input, ID3D11Resource *backbuffer, ID3D11Resource *depth, const float vp[16]) {
     if (!fgb_active()) return;
     need=plan_frame();
@@ -786,6 +833,7 @@ static void fgb_hudless_(ID3D11Resource *input, ID3D11Resource *backbuffer, ID3D
     float jx = sr ? g_jx : 0, jy = sr ? g_jy : 0;
     if (!fgb_make_vectors(depth, vp)) return;
     scene_color(input,rw,rh,jx,jy);
+    cabin_view();
     rider_frame(rw,rh);
     if(discontinuity){
         // Discard all vectors after the object and weapon passes. Retain
@@ -818,9 +866,10 @@ static void fgb_hudless_(ID3D11Resource *input, ID3D11Resource *backbuffer, ID3D
     if(stall_limit_ms(g_n)>limit_ms)limit_ms=stall_limit_ms(g_n);
     if(!await_submission(&g_sh->sr_done,g_n+1,limit_ms)){
         g_sr_timeouts++;
-        g_log("frame bridge: no SR submission for frame %u (limit %u ms, helper error %u) - off",g_n,limit_ms,g_sh->error);
+        late_sr_pending=limit_ms==3000 && late_sr_eligible() && !fgb_fences_lost();
         g_live=0;
-        TerminateProcess(g_helper,1);
+        sr_status(late_sr_pending?"SR timeout, recheck at Present for":"SR submission failed at");
+        if(!late_sr_pending && WaitForSingleObject(g_helper,0)==WAIT_TIMEOUT)TerminateProcess(g_helper,1);
         return;
     }
     QueryPerformanceCounter(&q1);
@@ -1057,9 +1106,10 @@ void fgb_present(ID3D11Resource *backbuffer) {
                         (hand.valid && hand.frame==g_n ? WORLD_HAND_PASS:0) |
                         (sky.valid && sky.frame==g_n ? WORLD_SKY_PASS:0) |
                         (compose.compared?WORLD_FG_COMPARE:0) |
+                        (cabin_camera() && cabin_pose()?WORLD_INTERIOR_VIEW:0) |
                         (invalid_depth_frame==g_n ? WORLD_NO_DEPTH:0);
         pack_history(compose.compared?g_mvobj_srv:NULL,frame_fg,passes,
-            rider_labels(),sweep_view(),requested,rider_labels()?g_dcopy_srv:NULL);
+            rider_labels(),sweep_view(),requested,rider_labels()?g_dcopy_srv:NULL,cabin_pose());
     }
     tq(TQ_END);
     tq_close();

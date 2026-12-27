@@ -17,7 +17,7 @@ LINK = ["fgpanel.c", "armarender.c", *RENDER, "-ldxgi"]
 FULL = ["fgbridge.c", *LINK]
 CPU = ["protocol", "submit", "armarender", "lifecycle", "bootstrap", "publisher",
        "package", "benchmark", "programs"]
-DEVICE = ["world", "render", "motion_lifetime"]
+DEVICE = ["world", "sight", "render", "motion_lifetime", "panel"]
 GPU = [*DEVICE, "bridgeprobe", "bridgelive", "bridgelive_sampling"]
 
 
@@ -62,7 +62,7 @@ def check(case, warp=False):
     flags.append("-DFGB_RELEASE" if case == "bootstrap" else "-DFGB_DEV")
     if warp:
         flags.append("-DFGB_WARP")
-    if case in ("programs", "world"):
+    if case in ("programs", "world", "sight", "panel"):
         flags.append("-DWORLD_EMBEDDED")
     if case in ("bootstrap", "publisher"):
         flags.append("-municode")
@@ -75,7 +75,7 @@ def check(case, warp=False):
     if cpp:
         flags.append("-std=c++17")
     links = {
-        "world": RENDER, "render": RENDER, "motion_lifetime": FULL,
+        "world": RENDER, "sight": RENDER, "render": RENDER, "motion_lifetime": FULL, "panel": RENDER,
         "bridgelive": LINK, "bridgelive_sampling": LINK, "bridgeprobe": [*FULL, "-ldxguid"],
         "lifecycle": [*SHADERS, "-lgdi32"], "programs": SHADERS, "bootstrap": ["-ldxguid"],
         "publisher": ["-lwintrust", "-lcrypt32"]
